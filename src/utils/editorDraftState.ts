@@ -80,6 +80,17 @@ export const commitEditorWrite = async <T>({ write, acknowledge, refresh, requir
   catch (error) { if (isCurrent()) requireRefresh(); }
 };
 
+export const duplicateIngredientError = (error: unknown) => {
+  const response = error as { status?: number; code?: string } | null;
+  return response?.status === 409 && response.code === 'duplicate_recipe_ingredient';
+};
+
+export class RecipeCompositionError extends Error {
+  constructor(readonly recipeId: number, readonly cleanupFailed: boolean, cause: unknown) {
+    super('Failed to add ingredient', { cause });
+  }
+}
+
 export interface RecipeCreationRequest {
   headers: Record<string, string>;
   body: string;
@@ -103,8 +114,12 @@ export const createRecipeWithIngredients = async (
       if (!added) throw new Error('Failed to add ingredient');
     }
   } catch (error) {
-    await send(`/api/recipes/${recipeId}`, { method: 'DELETE', headers }).catch(() => undefined);
-    throw new Error('Failed to add ingredient', { cause: error });
+    try {
+      await send(`/api/recipes/${recipeId}`, { method: 'DELETE', headers });
+    } catch {
+      throw new RecipeCompositionError(recipeId, true, error);
+    }
+    throw new RecipeCompositionError(recipeId, false, error);
   }
   return created;
 };

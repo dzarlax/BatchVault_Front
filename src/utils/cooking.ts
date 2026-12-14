@@ -128,6 +128,12 @@ export const parseDecimalInput = (value: string) => {
   return /^\d+(\.\d+)?$/.test(normalized) ? normalized : '';
 };
 
+export const parseRecipeQuantity = (value: string | number) => {
+  const normalized = parseDecimalInput(String(value));
+  const quantity = Number(normalized);
+  return normalized.length <= 384 && Number.isFinite(quantity) && quantity > 0 ? normalized : '';
+};
+
 export const parseSignedDecimalInput = (value: string) => {
   const normalized = value.trim().replace(',', '.');
   return /^-?\d+(\.\d+)?$/.test(normalized) ? normalized : '';

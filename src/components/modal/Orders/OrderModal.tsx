@@ -31,6 +31,9 @@ interface OrderModalProps {
   productOptions: { value: number, label: string }[];
   statusOptions: { value: string, label: string }[];
   clientId: number | null;
+  archivedClientId?: number;
+  clientsFailed: boolean;
+  retryClients: () => Promise<unknown>;
   status: string;
   comment: string;
   items: OrderItem[];
@@ -54,6 +57,9 @@ const OrderModal: React.FC<OrderModalProps> = ({
   products = [],
   statusOptions,
   clientId,
+  archivedClientId,
+  clientsFailed,
+  retryClients,
   status,
   comment,
   items,
@@ -73,6 +79,21 @@ const OrderModal: React.FC<OrderModalProps> = ({
   const baseline = React.useRef<string | null>(null);
   const draftValues = { clientId, status, comment, items };
   const [isBusy, setIsBusy] = React.useState(false);
+  const [saveError, setSaveError] = React.useState('');
+  const availableClients = archivedClientId
+    ? [{ value: archivedClientId, label: t('archivedOrderClient', { id: archivedClientId }) },
+      ...clientOptions.filter(option => option.value !== archivedClientId)]
+    : clientOptions;
+  const selectedClient = availableClients.find(option => option.value === clientId);
+  const pricesValid = items.every(item => Number.isFinite(item.price) && item.price >= 0);
+  const costsValid = items.every(item => Number.isFinite(item.cost_price) && item.cost_price >= 0);
+  const saveOrder = async () => {
+    setSaveError('');
+    try { await onSave(); }
+    catch (error) {
+      setSaveError(t((error as { status?: number }).status === 409 ? 'costingQuoteChanged' : 'failedToSaveOrder'));
+    }
+  };
   const busy = React.useRef(false);
   const operationVersion = React.useRef(0);
   const previousWorkspace = React.useRef(selectedWorkspaceId);
@@ -97,6 +118,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
     }
     if (!show) {
       baseline.current = null;
+      setSaveError('');
       operationVersion.current++;
       busy.current = false;
       setIsBusy(false);
@@ -130,8 +152,8 @@ const OrderModal: React.FC<OrderModalProps> = ({
           <fieldset disabled={isBusy} aria-busy={isBusy}>
           <SelectDropdown
             isDisabled={isBusy}
-            options={clientOptions}
-            value={clientId ? clientOptions.find(option => option.value === clientId) : null}
+            options={availableClients}
+            value={selectedClient ?? null}
             onChange={option => setClientId(option?.value || null)}
             placeholder={t('chooseClient')}
             label={t('client')}
@@ -139,6 +161,14 @@ const OrderModal: React.FC<OrderModalProps> = ({
             required
           />
 
+          {archivedClientId && clientId === archivedClientId && <p className="small text-muted">{t('keepArchivedClient')}</p>}
+          {(clientsFailed || (clientId && !selectedClient)) && (
+            <div role="alert" className="alert alert-warning mt-2">
+              {clientsFailed ? t('uiOrderReferencesUnavailable') : t('missingOrderClient')}
+              <Button type="button" size="sm" variant="outline-secondary" className="ms-2"
+                onClick={() => void runOperation(async () => { await retryClients(); })}>{t('tryAgain')}</Button>
+            </div>
+          )}
           <Form.Group controlId="commentTextarea" className="mt-4">
             <Form.Label>{t('comment')}</Form.Label>
             <Form.Control
@@ -207,8 +237,11 @@ const OrderModal: React.FC<OrderModalProps> = ({
                           min="0"
                           step="0.01"
                           readOnly
-                          value={item.price}
+                          value={Number.isFinite(item.price) ? item.price : ''}
                         />
+                        {item.product_id > 0 && (item.price === 0
+                          ? <Form.Text>{t('orderFreeLine')}</Form.Text>
+                          : (!Number.isFinite(item.price) || item.price < 0) && <Form.Text className="text-danger">{t('orderPriceMissing')}</Form.Text>)}
                       </Form.Group>
 
                       <Form.Group className="flex-1">
@@ -242,7 +275,8 @@ const OrderModal: React.FC<OrderModalProps> = ({
         </Form>
       </Modal.Body>
       <Modal.Footer>
-        {items.length > 0 && (
+        {saveError && <div role="alert" className="alert alert-danger w-100">{saveError}</div>}
+        {items.length > 0 && pricesValid && costsValid && (
           <div className="order-summary me-auto">
             <div className="summary-row">
               <span className="summary-label">{t('totalPrice')}:</span>
@@ -272,8 +306,8 @@ const OrderModal: React.FC<OrderModalProps> = ({
         </Button>
         <Button
           variant="primary"
-          onClick={() => void runOperation(onSave)}
-          disabled={isBusy || items.length === 0 || !clientId || items.some(item => !supportedCostSnapshot(item.cost_snapshot) || !item.product_id || !Number.isFinite(item.cost_price) || item.cost_price < 0)}
+          onClick={() => void runOperation(saveOrder)}
+          disabled={isBusy || items.length === 0 || !selectedClient || !pricesValid || !costsValid || (clientsFailed && clientId !== archivedClientId) || items.some(item => !supportedCostSnapshot(item.cost_snapshot) || !item.product_id)}
         >
           {t('saveChanges')}
         </Button>

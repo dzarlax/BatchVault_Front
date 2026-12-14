@@ -16,6 +16,7 @@ export interface OrderItem {
 export interface Order {
   id: number;
   client_id: number;
+  client_archived?: boolean;
   status: OrderStatus;
   comment?: string;
   created_at: string;

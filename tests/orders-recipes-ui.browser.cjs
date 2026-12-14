@@ -395,3 +395,94 @@ test('recipe actions stay inside narrow dialogs with the primary action fully vi
     assert.deepEqual(qa.errors, []);
   } finally { await qa.browser.close(); }
 });
+
+test('duplicate ingredient conflict refreshes the recipe and preserves both inputs', { skip: !enabled }, async () => {
+  const qa = await setup({ route: '/recipes' });
+  const { page, expect } = qa;
+  const strings = require('../locales/en/common.json');
+  try {
+    let attempts = 0;
+    await page.route('**/api/recipes/1/ingredients', route => {
+      attempts++;
+      qa.data['/api/recipes'][0].recipe_ingredients.push({
+        ingredient_id: 2, ingredient: { name: 'Synthetic pepper' }, quantity: '12', unit: 'g',
+      });
+      return route.fulfill({ status: 409, json: { code: 'duplicate_recipe_ingredient', error: 'Already added' } });
+    });
+    await page.locator('.recipe-list-button').filter({ hasText: 'Synthetic classic' }).click();
+    await page.locator('.recipe-detail-panel-desktop').getByRole('button', { name: strings.edit, exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(strings.costingYieldLabel).fill('725');
+    await dialog.getByRole('combobox', { name: strings.ingredient, exact: true }).click();
+    await page.getByRole('option', { name: /Synthetic pepper/ }).click();
+    await dialog.getByLabel(strings.quantity).fill('22,5');
+    await dialog.getByRole('button', { name: strings.add, exact: true }).click();
+    await expect(dialog).toContainText(strings.ingredientAlreadyExists);
+    await expect(dialog.getByLabel(strings.costingYieldLabel)).toHaveValue('725');
+    await expect(dialog.getByLabel(strings.quantity)).toHaveValue('22,5');
+    await expect(dialog.locator('.recipe-builder-list')).toContainText('Synthetic pepper');
+    assert.equal(attempts, 1);
+    let deletes = 0;
+    await page.route('**/api/recipes/1/ingredients/2', route => {
+      deletes++;
+      return route.fulfill({ status: 409, json: { code: 'duplicate_recipe_ingredient', error: 'Ambiguous deletion' } });
+    });
+    qa.failed.add('GET /api/recipes/1');
+    await dialog.locator('.recipe-builder-list-item').filter({ hasText: 'Synthetic pepper' }).getByRole('button').click();
+    await expect(dialog).toContainText(strings.recipeDuplicateDelete);
+    await expect(dialog).toContainText(strings.failedToLoadRecipes);
+    await expect(dialog).not.toContainText(strings.uiRecipeSavedReadFailed);
+    qa.failed.clear();
+    await dialog.getByRole('button', { name: strings.tryAgain, exact: true }).click();
+    await expect(dialog.locator('[role=alert]')).toHaveCount(0);
+    await expect(dialog.getByLabel(strings.quantity)).toHaveValue('22,5');
+    assert.equal(deletes, 1);
+    assert.deepEqual(qa.errors, []);
+  } finally { await qa.browser.close(); }
+});
+
+for (const action of ['create', 'clone']) {
+  test(action + ' reports partial composition after second row and cleanup fail', { skip: !enabled }, async () => {
+    const qa = await setup({ route: '/recipes' });
+    const { page, expect } = qa;
+    const strings = require('../locales/en/common.json');
+    try {
+      let additions = 0, deletions = 0;
+      await page.route('**/api/recipes/500/ingredients', route => {
+        if (++additions === 1) return route.fallback();
+        return route.fulfill({ status: 400, json: { error: 'Invalid row' } });
+      });
+      await page.route('**/api/recipes/500', route => {
+        if (route.request().method() !== 'DELETE') return route.fallback();
+        deletions++;
+        return route.fulfill({ status: 503, json: { error: 'Cleanup failed' } });
+      });
+      const dialog = page.getByRole('dialog');
+      if (action === 'clone') {
+        const recipes = qa.data['/api/recipes'];
+        recipes[0].recipe_ingredients.push(recipes[1].recipe_ingredients[0]);
+        await qa.goto('/recipes');
+        await page.locator('.recipe-list-button').filter({ hasText: 'Synthetic classic' }).click();
+        await page.locator('.recipe-detail-panel-desktop').getByRole('button', { name: strings.edit, exact: true }).click();
+      } else {
+        await page.getByRole('button', { name: strings.addRecipe, exact: true }).click();
+        await dialog.getByLabel(strings.recipeName).fill('Synthetic composition');
+        for (const name of [/Synthetic beef/, /Synthetic pepper/]) {
+          await dialog.getByRole('combobox', { name: strings.ingredient, exact: true }).click();
+          await page.getByRole('option', { name }).click();
+          await dialog.getByLabel(strings.quantity).fill('20');
+          await dialog.getByRole('button', { name: strings.add, exact: true }).click();
+        }
+      }
+      const submit = dialog.getByRole('button', { name: action === 'clone' ? strings.cloneRecipe : strings.save, exact: true });
+      await submit.click();
+      await expect(dialog).toContainText(strings.partialRecipeWarning.replace('{{id}}', '500'));
+      await expect(dialog).toContainText(strings.failedToAddIngredient);
+      await expect(submit).toBeDisabled();
+      await expect(dialog.locator('.recipe-builder-list-item')).toHaveCount(2);
+      assert.equal(additions, 2);
+      assert.equal(deletions, 1);
+      assert.deepEqual(qa.errors, []);
+    } finally { await qa.browser.close(); }
+  });
+}

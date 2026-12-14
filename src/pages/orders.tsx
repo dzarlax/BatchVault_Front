@@ -1,3 +1,4 @@
+import { useSavedOrderRead } from '../hooks/useSavedOrderRead';
 import { refreshOrderItemEstimate } from '../utils/orderHelpers';
 import { effectiveProductCost, costIssues, invalidateCosting } from '../utils/costing';
 import React, { useState, useMemo, useCallback } from "react";
@@ -21,7 +22,7 @@ import { useNotification } from '../hooks/useNotification';
 import { Order, OrderItem, Client, Product, ORDER_STATUSES } from '../types/api';
 import { FaSync, FaPencilAlt, FaTrash, FaPlus, FaShoppingCart, FaFire } from "react-icons/fa";
 import { useWorkspace } from '../utils/workspaceContext';
-import { workspaceFetcher, workspaceKey } from '../utils/workspaceSWR';
+import { refreshOrderViews, workspaceFetcher, workspaceKey } from '../utils/workspaceSWR';
 import { ClearFiltersButton, FilterBar } from '../components/filters/FilterBar';
 
 const Orders = () => {
@@ -29,6 +30,7 @@ const Orders = () => {
   const { auth } = useAuth();
   const { selectedWorkspaceId, selectedCurrency, isWorkspaceReady, selectedWorkspace } = useWorkspace();
   const { success, error: showError } = useNotification();
+  const { readSavedOrder, savedOrderWarning } = useSavedOrderRead(selectedWorkspaceId);
   const router = useRouter();
 
   const { data: ordersData, mutate: mutateOrders, error: ordersError } = useSWR<Order[]>(
@@ -133,14 +135,14 @@ const Orders = () => {
           },
           body: JSON.stringify(order),
         });
+        void refreshOrderViews(workspace);
         if (activeCostWorkspace.current !== context) return;
-        try { await fetcher(`/api/orders/${editingOrder.id}`, { headers: workspace ? { 'X-Workspace-ID': workspace } : {} }); }
-        catch (readError) {
-          if (activeCostWorkspace.current !== context) return;
-          handleCloseOrderModal(); showError(t('costingSavedReadFailed')); mutateOrders(); return;
+        const readSucceeded = await readSavedOrder(editingOrder.id);
+        if (activeCostWorkspace.current !== context) return;
+        if (!readSucceeded) {
+          handleCloseOrderModal();
+          return;
         }
-        if (activeCostWorkspace.current !== context) return;
-        mutateOrders();
       } else {
         await fetcher("/api/orders", {
           method: "POST",
@@ -151,8 +153,8 @@ const Orders = () => {
           },
           body: JSON.stringify(order),
         });
+        void refreshOrderViews(workspace);
         if (activeCostWorkspace.current !== context) return;
-        mutateOrders();
       }
 
       handleCloseOrderModal();
@@ -161,7 +163,8 @@ const Orders = () => {
       if (activeCostWorkspace.current !== context) return;
       await invalidateCosting(workspace);
       if (activeCostWorkspace.current !== context) return;
-      showError((error as { status?: number })?.status === 409 ? t('costingQuoteChanged') : error instanceof Error ? error.message : t('failedToSaveOrder'));
+      if ((error as { status?: number })?.status === 400) void Promise.allSettled([mutateClients(), mutateOrders()]);
+      throw error;
     }
   };
 
@@ -185,18 +188,19 @@ const Orders = () => {
         },
         body: JSON.stringify(order),
       });
+      void refreshOrderViews(workspace);
       if (activeCostWorkspace.current !== context) return;
       setClientId(null);
       setComment("");
       setItems([]);
-      mutateOrders();
       setShowCreateOrderModal(false);
       success(t('orderCreated'));
     } catch (error) {
       if (activeCostWorkspace.current !== context) return;
       await invalidateCosting(workspace);
       if (activeCostWorkspace.current !== context) return;
-      showError((error as { status?: number })?.status === 409 ? t('costingQuoteChanged') : error instanceof Error ? error.message : t('failedToCreateOrder'));
+      if ((error as { status?: number })?.status === 400) void Promise.allSettled([mutateClients(), mutateOrders()]);
+      throw error;
     }
   };
 
@@ -232,9 +236,10 @@ const Orders = () => {
   };
 
   const activeCostWorkspace = React.useRef({ workspace: selectedWorkspaceId });
-  if (activeCostWorkspace.current.workspace !== selectedWorkspaceId) {
+  React.useEffect(() => {
     activeCostWorkspace.current = { workspace: selectedWorkspaceId };
-  }
+    return () => { activeCostWorkspace.current = { workspace: null }; };
+  }, [selectedWorkspaceId]);
   const handleRefreshItemCost = async (index: number) => {
     const item = items[index];
     if (!item || item.cost_snapshot || !selectedWorkspaceId) return;
@@ -281,6 +286,9 @@ const Orders = () => {
   };
 
   const handleSaveStatusChange = async () => {
+    const context = activeCostWorkspace.current;
+    const workspace = context.workspace;
+    if (!workspace) return;
     try {
       const token = localStorage.getItem('token');
       if (!token) {
@@ -292,16 +300,19 @@ const Orders = () => {
       await fetcher(`/api/orders/${statusOrderId}/status`, {
         method: "PUT",
         headers: {
+          'X-Workspace-ID': workspace,
           "Content-Type": "application/json",
           'Authorization': `Bearer ${token}`,
         },
         body: JSON.stringify({ status }),
       });
-      mutateOrders();
+      void refreshOrderViews(workspace);
+      if (activeCostWorkspace.current !== context) return;
       setStatusOrderId(null);
       setShowStatusModal(false);
       success(t('statusUpdated'));
     } catch (error) {
+      if (activeCostWorkspace.current !== context) return;
       showError(t('failedToUpdateStatus'));
     }
   };
@@ -312,6 +323,9 @@ const Orders = () => {
   };
 
   const handleConfirmDelete = async () => {
+    const context = activeCostWorkspace.current;
+    const workspace = context.workspace;
+    if (!workspace) return;
     try {
       const token = localStorage.getItem('token');
       if (!token) {
@@ -323,17 +337,29 @@ const Orders = () => {
       await fetcher(`/api/orders/${deleteOrderId}`, {
         method: "DELETE",
         headers: {
+          'X-Workspace-ID': workspace,
           "Content-Type": "application/json",
           'Authorization': `Bearer ${token}`,
         },
       });
-      mutateOrders();
+      void refreshOrderViews(workspace);
+      if (activeCostWorkspace.current !== context) return;
       setDeleteOrderId(null);
       setShowDeleteModal(false);
       success(t('orderDeleted'));
     } catch (error) {
+      if (activeCostWorkspace.current !== context) return;
       showError(t('failedToDeleteOrder'));
     }
+  };
+
+  const renderOrderClient = (order: Order, fullName = false) => {
+    if (order.client_archived) return t('archivedOrderClient', { id: order.client_id });
+    const client = clients.find(row => row.id === order.client_id);
+    if (!client) return t('unknownClient');
+    return <button type="button" className="btn-link" onClick={() => handleClientClick(client)}>
+      {fullName ? `${client.name} ${client.surname || ''}`.trim() : client.name}
+    </button>;
   };
 
   const clientOptions = clients.map((client) => ({
@@ -356,13 +382,16 @@ const Orders = () => {
   const referencesUnavailable = !clientsData || !productsData || Boolean(clientsError || productsError);
   const hasReadError = ordersError || clientsError || productsError;
   const totalsForOrder = (order: Order) => {
-    const revenue = order.items?.reduce((sum, item) => sum + item.price * item.quantity, 0) || 0;
-    const cost = order.items?.reduce((sum, item) => sum + item.cost_price * item.quantity, 0) || 0;
-    const profit = order.items?.reduce((sum, item) => sum + (item.price - item.cost_price) * item.quantity, 0) || 0;
+    const items = order.items ?? [];
+    const revenue = items.every(item => Number.isFinite(item.price) && item.price >= 0)
+      ? items.reduce((sum, item) => sum + item.price * item.quantity, 0) : Number.NaN;
+    const cost = items.reduce((sum, item) => sum + item.cost_price * item.quantity, 0);
+    const profit = revenue - cost;
     return { revenue, cost, profit };
   };
 
   const formatCurrency = (value: number) => {
+    if (!Number.isFinite(value)) return '—';
     return `${value.toFixed(2)} ${selectedCurrency || ''}`;
   };
 
@@ -433,6 +462,7 @@ const Orders = () => {
         />
       </FilterBar>
 
+      {savedOrderWarning}
       {hasReadError && <ErrorState message={t(referencesUnavailable && !ordersError ? 'uiOrderReferencesUnavailable' : 'failedToLoadOrders')} compact={Boolean(ordersData)} onRetry={() => { void Promise.allSettled([mutateOrders(), mutateClients(), mutateProducts()]); }} />}
 
       {/* Orders Table */}
@@ -473,18 +503,7 @@ const Orders = () => {
                 <tr key={order.id}>
                   <td className="text-secondary">#{order.id}</td>
                   <td>
-                    <button
-                      onClick={() =>
-                        handleClientClick(
-                          clients.find((client) => client.id === order.client_id) ||
-                            ({} as Client)
-                        )
-                      }
-                      className="btn-link"
-                    >
-                      {clients.find((client) => client.id === order.client_id)?.name ||
-                        t("unknownClient")}
-                    </button>
+                    {renderOrderClient(order)}
                   </td>
                   <td>
                     <StatusBadge
@@ -557,14 +576,13 @@ const Orders = () => {
         </div>
         <div className="orders-mobile-list">
           {filteredOrders.map(order => {
-            const client = clients.find(client => client.id === order.client_id) || order.client;
             const totals = totalsForOrder(order);
             return <article key={order.id} className="order-mobile-card" aria-label={`${t('orderDetails')} #${order.id}`}>
               <div className="order-mobile-card-header">
                 <span className="text-secondary">#{order.id}</span>
                 <StatusBadge status={t(order.status)} variant={order.status === 'new' ? 'brand' : order.status === 'in_progress' ? 'warning' : order.status === 'canceled' ? 'error' : order.status === 'ready' ? 'info' : 'success'} />
               </div>
-              <h2 className="h5"><button type="button" className="btn-link" disabled={!client} onClick={() => client && handleClientClick(client)}>{client ? `${client.name} ${client.surname || ''}`.trim() : t('unknownClient')}</button></h2>
+              <h2 className="h5">{renderOrderClient(order, true)}</h2>
               <div className="order-mobile-card-meta"><time dateTime={order.created_at}>{new Date(order.created_at).toLocaleDateString(router.locale)}</time></div>
               <div className="order-mobile-card-total"><span>{t('total')}</span><strong>{formatCurrency(totals.revenue)}</strong></div>
               <details className="order-mobile-card-details"><summary>{t('orderDetails')}</summary>
@@ -589,6 +607,10 @@ const Orders = () => {
         onClose={handleCloseOrderModal}
         onSave={editingOrder ? handleSaveOrderChanges : handleCreateOrder}
         clientOptions={clientOptions}
+        archivedClientId={editingOrder && orders.some(order => order.id === editingOrder.id &&
+          order.client_id === editingOrder.client_id && order.client_archived === true) ? editingOrder.client_id : undefined}
+        clientsFailed={Boolean(clientsError)}
+        retryClients={() => Promise.allSettled([mutateClients(), mutateOrders()])}
         productOptions={productOptions}
         products={products}
         statusOptions={statusOptions}
@@ -635,4 +657,9 @@ const Orders = () => {
   );
 };
 
-export default Orders;
+const WorkspaceOrders = () => {
+  const { selectedWorkspaceId } = useWorkspace();
+  return <Orders key={selectedWorkspaceId} />;
+};
+
+export default WorkspaceOrders;

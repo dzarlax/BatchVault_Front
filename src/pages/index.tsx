@@ -1,6 +1,7 @@
+import { useSavedOrderRead } from '../hooks/useSavedOrderRead';
 import { refreshOrderItemEstimate } from '../utils/orderHelpers';
 import { effectiveProductCost, costIssues, invalidateCosting } from '../utils/costing';
-import React, { useMemo, useCallback, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Container, Row, Col, Card, Table, Button, ProgressBar } from 'react-bootstrap';
 import useSWR from 'swr';
 import useTranslation from 'next-translate/useTranslation';
@@ -8,7 +9,6 @@ import { useRouter } from 'next/router';
 import fetcher from '../utils/fetcher';
 import { useAuth, withAuth } from '../utils/authContext';
 import LoadingState from '../components/LoadingState';
-import ErrorState from '../components/ErrorState';
 import OrderModal from '../components/modal/Orders/OrderModal';
 import StatusModal from '../components/modal/Orders/StatusModal';
 import DeleteModal from '../components/modal/Orders/DeleteModal';
@@ -17,16 +17,13 @@ import { DonutChart } from '../components/charts';
 import StatusBadge from '../components/StatusBadge';
 import { swrConfigs } from '../utils/swrConfig';
 import {
-  FaBook,
   FaLeaf,
   FaBoxOpen,
   FaShoppingCart,
   FaChartPie,
   FaCalendarAlt,
-  FaUser,
   FaArrowUp,
   FaDollarSign,
-  FaClock,
   FaEye,
   FaCheckCircle,
   FaExclamationTriangle,
@@ -37,11 +34,11 @@ import {
   FaTrash
 } from 'react-icons/fa';
 import { Order, Client, Product, Ingredient, OrderItem, DashboardStats, ProfitData, ORDER_STATUSES, WorkspaceIngredient } from '../types/api';
-import { calculateTotalPrice, calculateTotalCostPrice, groupOrderItems, createEmptyOrderItem, createOrderItemFromProduct, updateOrderItem, removeOrderItem, addOrderItem } from '../utils/orderHelpers';
+import { calculateTotalPrice, createOrderItemFromProduct, updateOrderItem, removeOrderItem, addOrderItem } from '../utils/orderHelpers';
 import { formatDate } from '../utils/contactHelpers';
 import { useNotification } from '../hooks/useNotification';
 import { useWorkspace } from '../utils/workspaceContext';
-import { workspaceFetcher, workspaceKey } from '../utils/workspaceSWR';
+import { refreshOrderViews, workspaceFetcher, workspaceKey, WorkspaceSWRKey } from '../utils/workspaceSWR';
 
 type DashboardStatusVariant = 'brand' | 'success' | 'warning' | 'error' | 'info';
 
@@ -69,61 +66,39 @@ const getOrderStatusVariant = (status: string): DashboardStatusVariant => {
   }
 };
 
+const fetchProfit = async (key: WorkspaceSWRKey): Promise<ProfitData> => {
+  const data = await workspaceFetcher(key);
+  if (!Number.isSafeInteger(data?.order_count) || data.order_count < 0 ||
+      ![data.total_revenue, data.total_costs, data.total_profit].every(Number.isFinite)) {
+    throw new Error('Invalid dashboard profit data');
+  }
+  return data;
+};
+
 const Dashboard = () => {
   const { t } = useTranslation('common');
   const router = useRouter();
   const { auth } = useAuth();
   const { selectedWorkspaceId, selectedCurrency, isWorkspaceReady } = useWorkspace();
   const { success, error: showError } = useNotification();
+  const { readSavedOrder, savedOrderWarning } = useSavedOrderRead(selectedWorkspaceId);
 
-  const { data: dashboardStats, error: dashboardError, mutate: mutateDashboardStats } = useSWR<DashboardStats>(
-    workspaceKey('/api/dashboard', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    {
-      ...swrConfigs.dashboard,
-      fallbackData: {
-        total_recipes: 0,
-        total_products: 0,
-        total_orders: 0,
-        pending_orders: 0,
-        recent_orders: [],
-        order_type_distribution: []
-      }
-    }
-  );
+  const key = (endpoint: string) => workspaceKey(endpoint, selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady);
+  const dashboard = useSWR<DashboardStats>(key('/api/dashboard'), workspaceFetcher, swrConfigs.dashboard);
+  const profit = useSWR<ProfitData>(key('/api/dashboard/profit'), fetchProfit, swrConfigs.dashboard);
+  const orderList = useSWR<Order[]>(key('/api/orders'), workspaceFetcher, swrConfigs.list);
+  const clientList = useSWR<Client[]>(key('/api/clients'), workspaceFetcher, swrConfigs.static);
+  const ingredientList = useSWR<WorkspaceIngredient[]>(key('/api/workspace-ingredients'), workspaceFetcher, swrConfigs.static);
+  const productList = useSWR<Product[]>(key('/api/products'), workspaceFetcher, swrConfigs.static);
+  const dashboardStats = dashboard.data;
+  const profitData = profit.data;
+  const orders = orderList.data ?? [];
+  const clients = clientList.data ?? [];
+  const products = productList.data ?? [];
+  const ingredients = useMemo(() => ingredientList.data?.map(row => row.ingredient) ?? [], [ingredientList.data]);
+  const [pendingOnly, setPendingOnly] = useState(false);
 
-  const { data: clients = [] } = useSWR<Client[]>(
-    workspaceKey('/api/clients', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    swrConfigs.static
-  );
-
-  const { data: orders = [], mutate: mutateOrders } = useSWR<Order[]>(
-    workspaceKey('/api/orders', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    swrConfigs.list
-  );
-
-  const { data: workspaceIngredients = [] } = useSWR<WorkspaceIngredient[]>(
-    workspaceKey('/api/workspace-ingredients', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    swrConfigs.static
-  );
-  const ingredients: Ingredient[] = workspaceIngredients.map((workspaceIngredient) => workspaceIngredient.ingredient);
-
-  const { data: recipes = [] } = useSWR(
-    workspaceKey('/api/recipes', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    swrConfigs.static
-  );
-
-  const { data: products = [] } = useSWR<Product[]>(
-    workspaceKey('/api/products', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
-    workspaceFetcher,
-    swrConfigs.static
-  );
-
-    // State for order modal
+  // State for order modal
   const [showOrderModal, setShowOrderModal] = React.useState(false);
   const [editingOrder, setEditingOrder] = React.useState<Order | null>(null);
   const [clientId, setClientId] = React.useState<number | null>(null);
@@ -136,20 +111,6 @@ const Dashboard = () => {
   const [showDeleteModal, setShowDeleteModal] = React.useState<boolean>(false);
   const [statusOrderId, setStatusOrderId] = React.useState<number | null>(null);
   const [deleteOrderId, setDeleteOrderId] = React.useState<number | null>(null);
-
-  const { data: profitData, error: profitError } = useSWR<ProfitData>(
-    workspaceKey('/api/dashboard/profit', selectedWorkspaceId, (auth.isAuthenticated || typeof window === 'undefined') && isWorkspaceReady),
-    workspaceFetcher,
-    {
-      ...swrConfigs.dashboard,
-      fallbackData: {
-        total_revenue: 0,
-        total_costs: 0,
-        total_profit: 0,
-        order_count: 0
-      }
-    }
-  );
 
   // Calculate real order statistics from actual orders data
   const orderStats = useMemo(() => {
@@ -183,7 +144,7 @@ const Dashboard = () => {
     if (!orders.length) return [];
     
     return orders
-      .filter(order => order.status === 'new' || order.status === 'in_progress')
+      .filter(order => order.status === 'new' || order.status === 'in_progress' || order.status === 'ready')
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
       .slice(0, 5);
   }, [orders]);
@@ -197,37 +158,6 @@ const Dashboard = () => {
     value: status.value,
     label: t(status.value),
   })), [t]);
-
-  const chartData = useMemo(() => {
-    return {
-      labels: statusOptions.map(opt => opt.label),
-      datasets: [
-        {
-          data: [orderStats.new, orderStats.in_progress, orderStats.ready, orderStats.finished, orderStats.canceled],
-          backgroundColor: ['#3f51b5', '#ff9800', '#9c27b0', '#4caf50', '#f44336'],
-          hoverBackgroundColor: ['#303f9f', '#f57c00', '#7b1fa2', '#388e3c', '#d32f2f'],
-          borderWidth: 2,
-          borderColor: '#ffffff',
-        },
-      ],
-    };
-  }, [orderStats, statusOptions]);
-
-  const orderStatusData = useMemo(() => {
-    if (!dashboardStats?.order_type_distribution?.length) return null;
-    
-    return {
-      labels: dashboardStats.order_type_distribution?.map((item) => t(item.type.toLowerCase())) || [],
-      datasets: [
-        {
-          data: dashboardStats.order_type_distribution?.map((item) => item.count) || [],
-          backgroundColor: ['#3f51b5', '#ff4081', '#4caf50', '#ff9800', '#673ab7'],
-          hoverBackgroundColor: ['#303f9f', '#f50057', '#388e3c', '#f57c00', '#512da8'],
-          borderWidth: 0,
-        },
-      ],
-    };
-  }, [dashboardStats?.order_type_distribution, t]);
 
   const ingredientTypesData = useMemo(() => {
     if (!ingredients.length) return null;
@@ -254,50 +184,27 @@ const Dashboard = () => {
     };
   }, [ingredients]);
 
-  const profitChartData = useMemo(() => {
-    if (!profitData || profitData.total_revenue === 0) return null;
-    
-    return {
-      labels: [t('totalRevenue'), t('totalCosts'), t('totalProfit')],
-      datasets: [
-        {
-          data: [profitData.total_revenue, profitData.total_costs, profitData.total_profit],
-          backgroundColor: ['#4caf50', '#ff9800', profitData.total_profit >= 0 ? '#2196f3' : '#f44336'],
-          hoverBackgroundColor: ['#388e3c', '#f57c00', profitData.total_profit >= 0 ? '#1976d2' : '#d32f2f'],
-          borderWidth: 2,
-          borderColor: '#ffffff',
-        },
-      ],
-    };
-  }, [profitData, t]);
+  const visibleOrders = pendingOnly ? pendingOrders : dashboardStats?.recent_orders ?? [];
+  const tableSource = pendingOnly ? orderList : dashboard;
 
-  const chartOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: {
-        position: 'bottom' as const,
-        labels: {
-          padding: 15,
-          usePointStyle: true,
-          color: '#333333',
-          font: {
-            size: 11,
-            weight: 'bold' as const
-          }
-        }
-      },
-      tooltip: {
-        backgroundColor: 'rgba(0, 0, 0, 0.8)',
-        padding: 8,
-        titleFont: { size: 12 },
-        bodyFont: { size: 11 },
-        displayColors: true,
-        boxWidth: 8,
-        boxHeight: 8
-      }
-    }
+  const refresh = () => {
+    void refreshOrderViews(selectedWorkspaceId);
+    void Promise.allSettled([clientList.mutate(), ingredientList.mutate(), productList.mutate()]);
   };
+
+  const readNotice = (source: { error?: unknown; data?: unknown; mutate: () => Promise<unknown> }, label: string) => {
+    if (!source.error) return null;
+    return (
+      <div className="alert alert-warning d-flex align-items-center gap-2 flex-wrap" role="alert">
+        <span>{label} · {t(source.data != null ? 'dashboardStale' : 'costingUnavailable')}</span>
+        <Button variant="outline-secondary" size="sm" onClick={() => void source.mutate()}>{t('tryAgain')}</Button>
+      </div>
+    );
+  };
+  const awaiting = (error: unknown) => error ? '—' : t('loading');
+  const money = (value: number) => Number.isFinite(value)
+    ? `${value.toFixed(2)} ${selectedCurrency ?? ''}`.trim()
+    : '—';
 
   // Handle order editing (copied from orders.tsx)
   const handleEditOrder = (order: Order) => {
@@ -349,16 +256,14 @@ const Dashboard = () => {
           },
           body: JSON.stringify(order),
         });
+        void refreshOrderViews(workspace);
         if (activeCostWorkspace.current !== context) return;
-        try { await fetcher(`/api/orders/${editingOrder.id}`, { headers: workspace ? { 'X-Workspace-ID': workspace } : {} }); }
-        catch (readError) {
-          if (activeCostWorkspace.current !== context) return;
-          handleCloseOrderModal(); showError(t('costingSavedReadFailed')); mutateOrders(); return;
+        const readSucceeded = await readSavedOrder(editingOrder.id);
+        if (activeCostWorkspace.current !== context) return;
+        if (!readSucceeded) {
+          handleCloseOrderModal();
+          return;
         }
-        if (activeCostWorkspace.current !== context) return;
-        // Refresh orders data
-        mutateOrders();
-        mutateDashboardStats(); // Refresh dashboard stats (including recent_orders table)
         success(editingOrder ? t('orderUpdated') : t('orderCreated'));
       }
       handleCloseOrderModal();
@@ -366,7 +271,8 @@ const Dashboard = () => {
       if (activeCostWorkspace.current !== context) return;
       await invalidateCosting(workspace);
       if (activeCostWorkspace.current !== context) return;
-      showError((error as { status?: number })?.status === 409 ? t('costingQuoteChanged') : error instanceof Error ? error.message : t('failedToSaveOrder'));
+      if ((error as { status?: number })?.status === 400) void Promise.allSettled([clientList.mutate(), orderList.mutate()]);
+      throw error;
     }
   };
 
@@ -389,9 +295,10 @@ const Dashboard = () => {
   };
 
   const activeCostWorkspace = React.useRef({ workspace: selectedWorkspaceId });
-  if (activeCostWorkspace.current.workspace !== selectedWorkspaceId) {
+  React.useEffect(() => {
     activeCostWorkspace.current = { workspace: selectedWorkspaceId };
-  }
+    return () => { activeCostWorkspace.current = { workspace: null }; };
+  }, [selectedWorkspaceId]);
   const handleRefreshItemCost = async (index: number) => {
     const item = items[index];
     if (!item || item.cost_snapshot || !selectedWorkspaceId) return;
@@ -435,6 +342,9 @@ const Dashboard = () => {
   };
 
   const handleSaveStatusChange = async () => {
+    const context = activeCostWorkspace.current;
+    const workspace = context.workspace;
+    if (!workspace) return;
     try {
       const token = localStorage.getItem('token');
       if (!token) {
@@ -446,17 +356,19 @@ const Dashboard = () => {
       await fetcher(`/api/orders/${statusOrderId}/status`, {
         method: "PUT",
         headers: {
+          'X-Workspace-ID': workspace,
           "Content-Type": "application/json",
           'Authorization': `Bearer ${token}`,
         },
         body: JSON.stringify({ status }),
       });
-      mutateOrders(); // Refresh orders data
-      mutateDashboardStats(); // Refresh dashboard stats (including recent_orders table)
+      void refreshOrderViews(workspace);
+      if (activeCostWorkspace.current !== context) return;
       setStatusOrderId(null);
       setShowStatusModal(false);
       success(t('statusUpdated'));
     } catch (error) {
+      if (activeCostWorkspace.current !== context) return;
       showError(t('failedToUpdateStatus'));
     }
   };
@@ -468,6 +380,9 @@ const Dashboard = () => {
   };
 
   const handleConfirmDelete = async () => {
+    const context = activeCostWorkspace.current;
+    const workspace = context.workspace;
+    if (!workspace) return;
     try {
       const token = localStorage.getItem('token');
       if (!token) {
@@ -479,16 +394,18 @@ const Dashboard = () => {
       await fetcher(`/api/orders/${deleteOrderId}`, {
         method: "DELETE",
         headers: {
+          'X-Workspace-ID': workspace,
           "Content-Type": "application/json",
           'Authorization': `Bearer ${token}`,
         },
       });
-      mutateOrders(); // Refresh orders data
-      mutateDashboardStats(); // Refresh dashboard stats (including recent_orders table)
+      void refreshOrderViews(workspace);
+      if (activeCostWorkspace.current !== context) return;
       setDeleteOrderId(null);
       setShowDeleteModal(false);
       success(t('orderDeleted'));
     } catch (error) {
+      if (activeCostWorkspace.current !== context) return;
       showError(t('failedToDeleteOrder'));
     }
   };
@@ -518,19 +435,6 @@ const Dashboard = () => {
     );
   }
 
-  if (dashboardError) {
-    return (
-      <ErrorState 
-        message={t('failedToLoadDashboard')} 
-        onRetry={() => mutateDashboardStats()} 
-      />
-    );
-  }
-
-  if (!dashboardStats) {
-    return <LoadingState fullPage />;
-  }
-
   return (
     <div className="page-container dashboard-page">
       {/* Page Header */}
@@ -544,19 +448,23 @@ const Dashboard = () => {
             {t('dashboardDescription')}
           </p>
         </div>
-        <Button variant="outline-primary" size="sm" onClick={() => mutateDashboardStats()}>
+        <Button variant="outline-primary" size="sm" onClick={refresh}>
           <FaSync className="me-2" />
           {t('refresh')}
         </Button>
       </div>
 
       <div className="page-content">
-        {/* Main Statistics Cards with Sparklines */}
+        {savedOrderWarning}
+        {readNotice(dashboard, t('dashboard'))}
+        {readNotice(ingredientList, t('ingredients'))}
+        {readNotice(clientList, t('clients'))}
+        {readNotice(productList, t('products'))}
         <Row className="dashboard-stat-grid g-3 mb-4">
           <Col xs={12} md={6} xxl={3}>
             <MetricCard
               title={t('totalOrders')}
-              value={orderStats.total || 0}
+              value={dashboardStats?.total_orders ?? awaiting(dashboard.error)}
               icon={<FaShoppingCart size={20} />}
               iconVariant="primary"
             />
@@ -565,7 +473,7 @@ const Dashboard = () => {
           <Col xs={12} md={6} xxl={3}>
             <MetricCard
               title={t('totalIngredients')}
-              value={ingredients.length || 0}
+              value={ingredientList.data?.length ?? awaiting(ingredientList.error)}
               icon={<FaLeaf size={20} />}
               iconVariant="success"
             />
@@ -574,7 +482,7 @@ const Dashboard = () => {
           <Col xs={12} md={6} xxl={3}>
             <MetricCard
               title={t('totalClients')}
-              value={clients.length}
+              value={clientList.data?.length ?? awaiting(clientList.error)}
               icon={<FaUsers size={20} />}
               iconVariant="warning"
             />
@@ -583,7 +491,7 @@ const Dashboard = () => {
           <Col xs={12} md={6} xxl={3}>
             <MetricCard
               title={t('totalProducts')}
-              value={dashboardStats?.total_products || 0}
+              value={dashboardStats?.total_products ?? awaiting(dashboard.error)}
               icon={<FaBoxOpen size={20} />}
               iconVariant="info"
             />
@@ -591,56 +499,56 @@ const Dashboard = () => {
         </Row>
 
         {/* Profit Analytics Section */}
+        <div className="section-header mb-3">
+          <h4 className="section-title d-flex align-items-center gap-2">
+            <FaChartLine className="text-primary" />
+            {t('profitAnalytics')}
+          </h4>
+        </div>
+
+        {readNotice(profit, t('profitAnalytics'))}
+        {!profitData && !profit.error && <LoadingState />}
         {profitData && (
-          <>
-            <div className="section-header mb-3">
-              <h4 className="section-title d-flex align-items-center gap-2">
-                <FaChartLine className="text-primary" />
-                {t('profitAnalytics')}
-              </h4>
-            </div>
+          <Row className="dashboard-stat-grid g-3 mb-4">
+            <Col xs={12} md={6} xxl={3}>
+              <MetricCard
+                title={t('totalRevenue')}
+                value={money(profitData.total_revenue)}
+                icon={<FaArrowUp size={20} />}
+                iconVariant="success"
+              />
+            </Col>
 
-            <Row className="dashboard-stat-grid g-3 mb-4">
-              <Col xs={12} md={6} xxl={3}>
-                <MetricCard
-                  title={t('totalRevenue')}
-                  value={`${profitData.total_revenue?.toFixed(0) || '0'} ${selectedCurrency || ''}`}
-                  icon={<FaArrowUp size={20} />}
-                  iconVariant="success"
-                />
-              </Col>
+            <Col xs={12} md={6} xxl={3}>
+              <MetricCard
+                title={t('totalCosts')}
+                value={money(profitData.total_costs)}
+                icon={<FaDollarSign size={20} />}
+                iconVariant="warning"
+              />
+            </Col>
 
-              <Col xs={12} md={6} xxl={3}>
-                <MetricCard
-                  title={t('totalCosts')}
-                  value={`${profitData.total_costs?.toFixed(0) || '0'} ${selectedCurrency || ''}`}
-                  icon={<FaDollarSign size={20} />}
-                  iconVariant="warning"
-                />
-              </Col>
+            <Col xs={12} md={6} xxl={3}>
+              <MetricCard
+                title={t('totalProfit')}
+                value={money(profitData.total_profit)}
+                icon={<FaChartLine size={20} />}
+                iconVariant="success"
+              />
+            </Col>
 
-              <Col xs={12} md={6} xxl={3}>
-                <MetricCard
-                  title={t('totalProfit')}
-                  value={`${profitData.total_profit?.toFixed(0) || '0'} ${selectedCurrency || ''}`}
-                  icon={<FaChartLine size={20} />}
-                  iconVariant="success"
-                />
-              </Col>
-
-              <Col xs={12} md={6} xxl={3}>
-                <MetricCard
-                  title={`${t('profit')} / ${t('order').toLowerCase()}`}
-                  value={`${profitData.order_count > 0 ? (profitData.total_profit / profitData.order_count).toFixed(0) : '0'} ${selectedCurrency || ''}`}
-                  icon={<FaCheckCircle size={20} />}
-                  iconVariant="info"
-                />
-              </Col>
-            </Row>
-          </>
+            <Col xs={12} md={6} xxl={3}>
+              <MetricCard
+                title={`${t('profit')} / ${t('order').toLowerCase()}`}
+                value={profitData.order_count > 0 ? money(profitData.total_profit / profitData.order_count) : '—'}
+                icon={<FaCheckCircle size={20} />}
+                iconVariant="info"
+              />
+            </Col>
+          </Row>
         )}
 
-        {/* Performance Metrics */}
+        {readNotice(orderList, t('orders'))}
         <Row className="dashboard-performance-grid g-3 mb-4">
           <Col xs={12} md={6} xxl={3}>
             <Card className="border-0 h-100 shadow-sm">
@@ -649,20 +557,24 @@ const Dashboard = () => {
                   <FaCheckCircle className="me-2 text-success" />
                   {t('orderCompletion')}
                 </Card.Title>
-                <div className="mb-2">
-                  <div className="d-flex justify-content-between mb-1">
-                    <small className="text-muted">{t('completed')}</small>
-                    <small className="fw-bold">{completionRate.toFixed(1)}%</small>
-                  </div>
-                  <ProgressBar 
-                    now={completionRate} 
-                    variant="success" 
-                    style={{ height: '8px' }}
-                  />
-                </div>
-                <div className="small text-muted">
-                  {orderStats.finished || 0} {t('of')} {orderStats.total || 0} {t('orders')}
-                </div>
+                {!orderList.data ? awaiting(orderList.error) : !orderStats.total ? t('noOrdersFound') : (
+                  <>
+                    <div className="mb-2">
+                      <div className="d-flex justify-content-between mb-1">
+                        <small className="text-muted">{t('completed')}</small>
+                        <small className="fw-bold">{completionRate.toFixed(1)}%</small>
+                      </div>
+                      <ProgressBar
+                        now={completionRate}
+                        variant="success"
+                        style={{ height: '8px' }}
+                      />
+                    </div>
+                    <div className="small text-muted">
+                      {orderStats.finished} {t('of')} {orderStats.total} {t('orders')}
+                    </div>
+                  </>
+                )}
               </Card.Body>
             </Card>
           </Col>
@@ -674,7 +586,7 @@ const Dashboard = () => {
                   <FaChartLine className="me-2 text-primary" />
                   {t('orderStatus')}
                 </Card.Title>
-                {orderStats.total > 0 ? (
+                {!orderList.data ? awaiting(orderList.error) : orderStats.total > 0 ? (
                   <DonutChart
                     data={[
                       { label: t('new'), value: orderStats.new, color: 'var(--chart-accent-brand)' },
@@ -705,7 +617,7 @@ const Dashboard = () => {
                   <FaLeaf className="me-2 text-success" />
                   {t('ingredientTypes')}
                 </Card.Title>
-                {ingredientTypesData ? (
+                {!ingredientList.data ? awaiting(ingredientList.error) : ingredientTypesData ? (
                   <DonutChart
                     data={ingredientTypesData.labels.map((label, i) => ({
                       label,
@@ -734,23 +646,22 @@ const Dashboard = () => {
                   <FaDollarSign className="me-2 text-warning" />
                   {t('revenueVsCosts')}
                 </Card.Title>
-                {profitChartData && profitData && profitData.total_revenue > 0 ? (
+                {!profitData ? awaiting(profit.error) : profitData.total_revenue > 0 || profitData.total_costs > 0 ? (
                   <DonutChart
                     data={[
                       { label: t('totalRevenue'), value: profitData.total_revenue, color: 'var(--chart-accent-good)' },
                       { label: t('totalCosts'), value: profitData.total_costs, color: 'var(--chart-accent-warn)' },
-                      { label: t('totalProfit'), value: Math.abs(profitData.total_profit), color: profitData.total_profit >= 0 ? 'var(--chart-accent-info)' : 'var(--chart-accent-danger)' }
                     ]}
                     size={200}
                     innerRadius={60}
                     showLegend={false}
-                    centerText={`${profitData.total_revenue > 0 ? ((profitData.total_profit / profitData.total_revenue) * 100).toFixed(0) : '0'}%`}
+                    centerText={profitData.total_revenue > 0 ? `${((profitData.total_profit / profitData.total_revenue) * 100).toFixed(0)}%` : '—'}
                     centerSubtext={t('margin')}
                     currency={selectedCurrency || ''}
                   />
                 ) : (
                   <div className="text-center py-4">
-                    <small className="text-muted">{t('noPendingOrders')}</small>
+                    <small className="text-muted">{profitData.order_count ? money(0) : t('noOrdersFound')}</small>
                   </div>
                 )}
               </Card.Body>
@@ -763,11 +674,15 @@ const Dashboard = () => {
           <Col>
             <Card className="border-0 shadow-sm">
               <Card.Body className="p-3">
-                <div className="d-flex justify-content-between align-items-center mb-3">
+                <div className="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
                   <Card.Title className="mb-0 fs-5 d-flex align-items-center">
                     <FaCalendarAlt className="me-2 text-primary" />
-                    {t('recentOrders')}
+                    {t(pendingOnly ? 'pendingOrders' : 'recentOrders')}
                   </Card.Title>
+                  <Button variant={pendingOnly ? 'primary' : 'outline-secondary'} size="sm"
+                    aria-pressed={pendingOnly} onClick={() => setPendingOnly(value => !value)}>
+                    {t('pendingOrders')} {dashboardStats?.pending_orders}
+                  </Button>
                   <Button 
                     variant="outline-primary" 
                     size="sm"
@@ -778,7 +693,7 @@ const Dashboard = () => {
                   </Button>
                 </div>
                 
-                {(dashboardStats?.recent_orders?.length || pendingOrders.length) > 0 ? (
+                {!tableSource.data ? awaiting(tableSource.error) : visibleOrders.length > 0 ? (
                   <div className="table-responsive">
                     <Table hover size="sm" className="mb-0">
                       <thead className="table-light">
@@ -792,7 +707,7 @@ const Dashboard = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {(dashboardStats?.recent_orders?.length ? dashboardStats.recent_orders : pendingOrders).map((order) => {
+                        {visibleOrders.map((order) => {
                           const isApiOrder = 'client_name' in order;
                           const statusVariant = getOrderStatusVariant(order.status);
                           
@@ -800,10 +715,12 @@ const Dashboard = () => {
                             <tr key={order.id}>
                               <td className="fw-bold">#{order.id}</td>
                               <td>
-                                {isApiOrder 
-                                  ? (order as any).client_name || t('unknownClient')
+                                {orders.find(row => row.id === order.id)?.client_archived
+                                  ? t('archivedClient')
+                                  : isApiOrder
+                                  ? order.client_name || t('unknownClient')
                                   : (() => {
-                                      const client = clients.find(c => c.id === (order as any).client_id);
+                                      const client = clients.find(c => c.id === order.client_id);
                                       return client ? `${client.name} ${client.surname || ''}`.trim() : t('unknownClient');
                                     })()
                                 }
@@ -812,17 +729,15 @@ const Dashboard = () => {
                                 <StatusBadge status={t(order.status)} variant={statusVariant} />
                               </td>
                               <td className="fw-bold text-success">
-                                {isApiOrder 
-                                  ? order.total_amount.toFixed(2)
-                                  : ((order as any).items?.reduce((total: number, item: any) => total + (item.quantity * item.price), 0).toFixed(2) || '0.00')
-                                } {selectedCurrency || ''}
+                                {money(isApiOrder ? order.total_amount : calculateTotalPrice(order.items ?? []))}
                               </td>
                               <td className="text-muted">
-                                {formatDate(isApiOrder ? (order as any).order_date : (order as any).created_at)}
+                                {formatDate(isApiOrder ? order.order_date : order.created_at)}
                               </td>
                               <td className="text-center">
                                 <div className="d-flex gap-1 align-items-center justify-content-center">
                                   <button 
+                                    disabled={!orders.some(row => row.id === order.id)}
                                     onClick={() => handleChangeStatus(order.id)}
                                     className="action-icon-btn"
                                     title={t("changeStatus")}
@@ -830,6 +745,7 @@ const Dashboard = () => {
                                     <FaSync size={12} />
                                   </button>
                                   <button 
+                                    disabled={!clientList.data || !productList.data || !orders.some(row => row.id === order.id)}
                                     onClick={() => {
                                       const fullOrder = orders.find(o => o.id === order.id);
                                       if (fullOrder) handleEditOrder(fullOrder);
@@ -857,7 +773,7 @@ const Dashboard = () => {
                 ) : (
                   <div className="text-center py-4">
                     <FaExclamationTriangle className="text-muted mb-2" size={24} />
-                    <p className="text-muted mb-0">{t('noPendingOrders')}</p>
+                    <p className="text-muted mb-0">{t(pendingOnly ? 'noPendingOrders' : 'noOrdersFound')}</p>
                   </div>
                 )}
               </Card.Body>
@@ -872,6 +788,10 @@ const Dashboard = () => {
         onClose={handleCloseOrderModal}
         onSave={handleSaveOrderChanges}
         clientOptions={clientOptions}
+        archivedClientId={editingOrder && orders.some(order => order.id === editingOrder.id &&
+          order.client_id === editingOrder.client_id && order.client_archived === true) ? editingOrder.client_id : undefined}
+        clientsFailed={Boolean(clientList.error)}
+        retryClients={() => Promise.allSettled([clientList.mutate(), orderList.mutate()])}
         productOptions={productOptions}
         products={products}
         statusOptions={statusOptions}
@@ -910,4 +830,9 @@ const Dashboard = () => {
   );
 };
 
-export default withAuth(Dashboard);
+const WorkspaceDashboard = () => {
+  const { selectedWorkspaceId } = useWorkspace();
+  return <Dashboard key={selectedWorkspaceId} />;
+};
+
+export default withAuth(WorkspaceDashboard);
