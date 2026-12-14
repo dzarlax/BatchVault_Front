@@ -10,6 +10,7 @@ import ErrorState from '../components/ErrorState';
 import IngredientTypeBadge from '../components/IngredientTypeBadge';
 import { useRouter } from 'next/router';
 import { FaPlus, FaDollarSign, FaSortAmountDown, FaSortAmountUp } from 'react-icons/fa';
+import ReceiptImport from '../components/ReceiptImport';
 import AddPriceModal from '../components/modal/Prices/AddPriceModal';
 import { useAuth } from '../utils/authContext';
 import { Ingredient, Price, WorkspaceIngredient } from '../types/api';
@@ -238,14 +239,24 @@ const Prices = () => {
             </p>
           )}
         </div>
-        <Button
-          className="btn btn-primary"
-          onClick={() => setShowAddModal(true)}
-          disabled={!workspaceIngredients || Boolean(ingredientsError)}
-        >
-          <FaPlus className="me-2" />
-          {t('addPrice')}
-        </Button>
+        <div className="d-flex gap-2 flex-wrap">
+          {auth.isAuthenticated && isWorkspaceReady && selectedWorkspaceId && selectedCurrency === 'RSD' && workspaceIngredients && !ingredientsError && (
+            <ReceiptImport
+              key={selectedWorkspaceId}
+              workspace={selectedWorkspaceId}
+              ingredients={workspaceIngredients}
+              onManual={() => setShowAddModal(true)}
+            />
+          )}
+          <Button
+            className="btn btn-primary"
+            onClick={() => setShowAddModal(true)}
+            disabled={!workspaceIngredients || Boolean(ingredientsError)}
+          >
+            <FaPlus className="me-2" />
+            {t('addPrice')}
+          </Button>
+        </div>
       </div>
 
       {/* Filter Section */}

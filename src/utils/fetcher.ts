@@ -13,6 +13,7 @@ class FetchError extends Error {
   code?: string;
   field?: string;
   value?: string;
+  import_id?: number;
   existing_id?: number;
   workspace_linked?: boolean;
   workspace_ingredient_id?: number;
@@ -26,6 +27,7 @@ class FetchError extends Error {
     // Include structured error data if available
     if (errorData) {
       this.code = errorData.code;
+      this.import_id = errorData.import_id;
       this.field = errorData.field;
       this.value = errorData.value;
       this.existing_id = errorData.existing_id;
@@ -144,12 +146,13 @@ export default async function fetcher(endpoint, options: any = {}) {
       console.error('Fetch Error:', {
         status: response.status,
         statusText: response.statusText,
-        errorData: errorData,
+        errorData: endpoint.startsWith('/api/receipt-imports') ? undefined : errorData,
       });
       
       throw new FetchError(errorMessage, response.status, errorData);
     }
 
+    if (response.status === 204 && endpoint === '/api/receipt-imports/cancel') return undefined;
     const data = await response.json();
     return data;
 
