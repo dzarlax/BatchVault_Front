@@ -10,6 +10,7 @@ export const setAuthErrorHandler = (handler: () => void) => {
 // Enhanced error class with structured error support
 class FetchError extends Error {
   status: number;
+  code?: string;
   field?: string;
   value?: string;
   existing_id?: number;
@@ -24,6 +25,7 @@ class FetchError extends Error {
     
     // Include structured error data if available
     if (errorData) {
+      this.code = errorData.code;
       this.field = errorData.field;
       this.value = errorData.value;
       this.existing_id = errorData.existing_id;

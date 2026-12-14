@@ -1,3 +1,4 @@
+import { parseRecipeQuantity } from '../../../utils/cooking';
 import React, { useEffect, useMemo, useState } from 'react';
 import fetcher from '../../../utils/fetcher';
 import { useWorkspace } from '../../../utils/workspaceContext';
@@ -7,7 +8,7 @@ import { FaExclamationTriangle, FaLayerGroup, FaPlus, FaTrash } from 'react-icon
 import { WorkspaceIngredient } from '../../../types/api';
 import SelectDropdown from '../../../components/SelectDropdown';
 import { formatCount } from '../../../utils/pluralize';
-import { acknowledgeRecipeEditorSave, advanceEditorOperationScope, commitEditorWrite, EditorOperationScope, recipeEditorHasPendingIngredient, recipeEditorIsDirty, recipeEditorSnapshot, RecipeEditorSnapshot } from '../../../utils/editorDraftState';
+import { RecipeCompositionError, duplicateIngredientError, acknowledgeRecipeEditorSave, advanceEditorOperationScope, commitEditorWrite, EditorOperationScope, recipeEditorHasPendingIngredient, recipeEditorIsDirty, recipeEditorSnapshot, RecipeEditorSnapshot } from '../../../utils/editorDraftState';
 import {
   getWorkspaceIngredientLabel,
   resolveWorkspaceIngredientUnits,
@@ -45,11 +46,12 @@ type RecipeBuilderModalProps = {
   show: boolean;
   onHide: () => void;
   workspaceIngredients?: WorkspaceIngredient[];
-  t: (key: string) => string;
+  t: (key: string, values?: { id: number }) => string;
   recipe?: any;
   onCreateRecipe?: (name: string, ingredients: DraftIngredient[], plannedYield?: number | null) => Promise<void>;
   onYieldSaved?: (recipe: any) => void;
   refreshRequired?: boolean;
+  refreshConflict?: boolean;
   onRefresh?: () => Promise<void>;
   onRefreshRequired?: () => void;
   onAddIngredientToRecipe?: (ingredient: { ingredient_id: number; quantity: string; unit: string }) => Promise<void>;
@@ -73,7 +75,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
   workspaceIngredients = [],
   t,
   recipe,
-  onCreateRecipe, onYieldSaved, refreshRequired = false, onRefresh, onRefreshRequired,
+  onCreateRecipe, onYieldSaved, refreshRequired = false, refreshConflict = false, onRefresh, onRefreshRequired,
   onAddIngredientToRecipe,
   onDeleteIngredientFromRecipe,
   onDeleteRecipe,
@@ -88,6 +90,15 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
   const [quantity, setQuantity] = useState('');
   const [unit, setUnit] = useState<UnitOption | null>(null);
   const [formError, setFormError] = useState('');
+  const [partialRecipe, setPartialRecipe] = useState<number | null>(null);
+  const reportCompositionError = (error: unknown, fallback: string) => {
+    if (error instanceof RecipeCompositionError) {
+      if (error.cleanupFailed) setPartialRecipe(error.recipeId);
+      setFormError(t(duplicateIngredientError(error.cause) ? 'ingredientAlreadyExists' : 'failedToAddIngredient'));
+    } else {
+      setFormError(t(fallback));
+    }
+  };
   const [ingredientError, setIngredientError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [yieldRefreshRequired, setYieldRefreshRequired] = useState(false);
@@ -158,7 +169,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     const operation = beginOperation();
     if (!operation) return;
     try { await action(); }
-    catch (error) { if (operation.isCurrent()) setFormError(t('errorOccurred')); }
+    catch (error) { if (operation.isCurrent()) reportCompositionError(error, action === onCloneRecipe ? 'failedToCloneRecipe' : 'errorOccurred'); }
     finally { operation.finish(); }
   };
 
@@ -216,7 +227,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
 
   const summaryIngredients = isEdit ? existingIngredients : draftIngredients;
   const canAddIngredient = Boolean(ingredientId && quantity.trim() && unit && !isSaving && !needsRefresh);
-  const canSaveCreate = Boolean(recipeName.trim() && draftIngredients.length > 0 && !isSaving);
+  const canSaveCreate = Boolean(partialRecipe === null && recipeName.trim() && draftIngredients.length > 0 && !isSaving);
 
   useEffect(() => {
     const identity = `${mode}:${recipe?.id ?? 'new'}`;
@@ -227,6 +238,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
       setYieldRefreshRequired(false);
       const initialYield = isEdit && recipe?.planned_yield_g != null ? String(recipe.planned_yield_g) : '';
       const initialName = isEdit ? recipe?.name || '' : '';
+      setPartialRecipe(null);
       setRecipeName(initialName);
       setPlannedYield(initialYield);
       setDraftIngredients([]);
@@ -272,12 +284,6 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     setUnit(null);
   };
 
-  const validateQuantity = () => {
-    const normalizedQuantity = quantity.trim().replace(',', '.');
-    const numericQuantity = Number(normalizedQuantity);
-    return Number.isFinite(numericQuantity) && numericQuantity > 0;
-  };
-
   const hasIngredient = (id: number) => (
     isEdit
       ? existingIngredients.some((ingredient) => ingredient.ingredient_id === id)
@@ -294,7 +300,8 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
       return;
     }
 
-    if (!quantity.trim() || !validateQuantity()) {
+    const normalizedQuantity = parseRecipeQuantity(quantity);
+    if (!normalizedQuantity) {
       setIngredientError(t('validQuantityRequired'));
       return;
     }
@@ -316,7 +323,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
           id: selectedIngredient.id,
           name: getWorkspaceIngredientLabel(selectedWorkspaceIngredient),
           type: selectedIngredient.type,
-          quantity: quantity.trim(),
+          quantity: normalizedQuantity,
           unit,
         },
       ]);
@@ -333,14 +340,14 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     try {
       await onAddIngredientToRecipe({
         ingredient_id: selectedWorkspaceIngredient.ingredient_id,
-        quantity: quantity.trim(),
+        quantity: normalizedQuantity,
         unit: unit.value,
       });
       if (!operation.isCurrent()) return;
       resetIngredientEntry();
       baseline.current = acknowledgeRecipeEditorSave(baseline.current, { entry: { ingredientId: '', quantity: '', unit: '' } });
     } catch (error) {
-      if (operation.isCurrent()) setFormError(t('failedToAddIngredient'));
+      if (operation.isCurrent()) setFormError(t(duplicateIngredientError(error) ? 'ingredientAlreadyExists' : 'failedToAddIngredient'));
     } finally {
       operation.finish();
     }
@@ -366,7 +373,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
     try {
       await onDeleteIngredientFromRecipe(ingredientIdToRemove);
     } catch (error) {
-      if (operation.isCurrent()) setFormError(t('errorOccurred'));
+      if (operation.isCurrent()) setFormError(t(duplicateIngredientError(error) ? 'recipeDuplicateDelete' : 'errorOccurred'));
     } finally {
       operation.finish();
     }
@@ -374,7 +381,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy.current) return;
+    if (busy.current || (!isEdit && partialRecipe !== null)) return;
     setFormError('');
     setIngredientError('');
 
@@ -410,9 +417,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
       await onCreateRecipe(recipeName.trim(), draftIngredients, yieldValue);
     } catch (error) {
       if (!operation.isCurrent()) return;
-      setFormError(error instanceof Error && error.message === 'Failed to add ingredient'
-        ? t('failedToAddIngredient')
-        : t('failedToCreateRecipe'));
+      reportCompositionError(error, 'failedToCreateRecipe');
     } finally {
       operation.finish();
     }
@@ -468,7 +473,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
         <Modal.Body>
           {needsRefresh && (
             <div className="alert alert-warning" role="alert">
-              <p>{t('uiRecipeSavedReadFailed')}</p>
+              <p>{t(refreshConflict ? 'failedToLoadRecipes' : 'uiRecipeSavedReadFailed')}</p>
               {onRefresh && <Button variant="outline-secondary" type="button" onClick={() => void retryRecipeRead()} disabled={isSaving}>{t('tryAgain')}</Button>}
             </div>
           )}
@@ -537,6 +542,11 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
                       }}
                       isInvalid={ingredientError === t('validQuantityRequired')}
                     />
+                    {ingredientError === t('validQuantityRequired') && (
+                      <Form.Control.Feedback type="invalid" role="alert">
+                        {ingredientError}
+                      </Form.Control.Feedback>
+                    )}
                   </Form.Group>
                   <SelectDropdown
                     isDisabled={isSaving}
@@ -622,6 +632,9 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
             </aside>
           </div>
 
+          {partialRecipe !== null && (
+            <div role="alert" className="alert alert-warning">{t('partialRecipeWarning', { id: partialRecipe })}</div>
+          )}
           {formError && (
             <div className="recipe-builder-form-error">
               <FaExclamationTriangle />
@@ -645,7 +658,7 @@ const RecipeBuilderModal: React.FC<RecipeBuilderModalProps> = ({
               </Button>
             )}
             {isEdit && onCloneRecipe && (
-              <Button variant="outline-secondary" type="button" onClick={() => void runRecipeAction(onCloneRecipe)} disabled={isSaving || needsRefresh}>
+              <Button variant="outline-secondary" type="button" onClick={() => void runRecipeAction(onCloneRecipe)} disabled={isSaving || needsRefresh || partialRecipe !== null}>
                 {t('cloneRecipe')}
               </Button>
             )}

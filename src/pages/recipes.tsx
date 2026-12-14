@@ -1,3 +1,4 @@
+import { parseRecipeQuantity } from '../utils/cooking';
 import { invalidateCosting, costIssues } from '../utils/costing';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import useSWR from 'swr';
@@ -19,7 +20,7 @@ import { useWorkspace } from '../utils/workspaceContext';
 import { workspaceFetcher, workspaceKey } from '../utils/workspaceSWR';
 import { WorkspaceIngredient } from '../types/api';
 import { ClearFiltersButton, FilterBar, SearchFilter } from '../components/filters/FilterBar';
-import { advanceEditorOperationScope, commitEditorWrite, createRecipeWithIngredients, EditorOperationScope } from '../utils/editorDraftState';
+import { advanceEditorOperationScope, commitEditorWrite, createRecipeWithIngredients, duplicateIngredientError, EditorOperationScope } from '../utils/editorDraftState';
 
 const Recipes: React.FC = () => {
   const { auth } = useAuth();
@@ -46,7 +47,7 @@ const Recipes: React.FC = () => {
   const [calculatorRecipe, setCalculatorRecipe] = useState<any>(null);
   const [editingRecipeNeedsRefresh, setEditingRecipeNeedsRefresh] = useState(false);
   const editingRecipeNeedsRefreshRef = useRef(false);
-  const recipeRefreshLocks = useRef(new Set<string>());
+  const recipeRefreshLocks = useRef(new Map<string, "saved" | "conflict">());
   const selectedRecipeRefreshKey = JSON.stringify([selectedWorkspaceId, editingRecipe?.id]);
   editingRecipeNeedsRefreshRef.current = recipeRefreshLocks.current.has(selectedRecipeRefreshKey);
   const workspaceScope = useRef<EditorOperationScope | null>(null);
@@ -182,9 +183,9 @@ const Recipes: React.FC = () => {
   const isCurrentRecipeContext = (context: RecipeContext) => Boolean(
     context.workspaceId && editorScope.current === context.scope
   );
-  const requireEditingRecipeRefresh = (context: RecipeContext) => {
+  const requireEditingRecipeRefresh = (context: RecipeContext, reason: "saved" | "conflict" = "saved") => {
     if (!isCurrentRecipeContext(context)) return;
-    recipeRefreshLocks.current.add(JSON.stringify([context.workspaceId, context.recipeId]));
+    recipeRefreshLocks.current.set(JSON.stringify([context.workspaceId, context.recipeId]), reason);
     editingRecipeNeedsRefreshRef.current = true;
     setEditingRecipeNeedsRefresh(true);
   };
@@ -225,15 +226,15 @@ const Recipes: React.FC = () => {
     const context = recipeContext();
     if (!showModal || !context.recipeId || !ensureRecipeMutationAllowed(context)) return;
     const recipeIngredients = editingRecipe.recipe_ingredients || [];
-    if (!Array.isArray(recipeIngredients)) {
-      showError(t('invalidRecipeFormat'));
-      return;
+    if (!Array.isArray(recipeIngredients) || recipeIngredients.some(ingredient =>
+      !ingredient.ingredient_id || !parseRecipeQuantity(ingredient.quantity))) {
+      throw new Error('Invalid recipe composition');
     }
     const request = {
       headers: recipeHeaders(context),
       body: JSON.stringify({ name: `${editingRecipe.name} (Copy)`, planned_yield_g: editingRecipe.planned_yield_g ?? null }),
-      ingredientBodies: recipeIngredients.filter(ingredient => ingredient.ingredient_id).map(ingredient => JSON.stringify({
-        ingredient_id: ingredient.ingredient_id, quantity: ingredient.quantity, unit: ingredient.unit,
+      ingredientBodies: recipeIngredients.map(ingredient => JSON.stringify({
+        ingredient_id: ingredient.ingredient_id, quantity: parseRecipeQuantity(ingredient.quantity), unit: ingredient.unit,
       })),
     };
     try {
@@ -244,7 +245,7 @@ const Recipes: React.FC = () => {
       success(t('recipeCloned'));
     } catch (error) {
       if (!isCurrentRecipeContext(context)) return;
-      showError(t('failedToCloneRecipe'));
+      void loadRecipes();
       throw error;
     }
   };
@@ -271,13 +272,22 @@ const Recipes: React.FC = () => {
     await invalidateCosting(context.workspaceId);
   };
 
-  const addIngredientToEditingRecipe = async (ingredient: { ingredient_id: number; quantity: string; unit: string }) => {
+  const mutateRecipeIngredient = async (method: 'POST' | 'DELETE', id: number, body?: string) => {
     const context = recipeContext();
     if (!showModal || !context.recipeId || !ensureRecipeMutationAllowed(context)) return;
+    const endpoint = `/api/recipes/${context.recipeId}/ingredients` + (method === 'DELETE' ? `/${id}` : '');
     await commitEditorWrite({
-      write: () => fetcher(`/api/recipes/${context.recipeId}/ingredients`, {
-        method: 'POST', headers: recipeHeaders(context), body: JSON.stringify(ingredient),
-      }),
+      write: async () => {
+        try {
+          return await fetcher(endpoint, { method, headers: recipeHeaders(context), body });
+        } catch (error) {
+          if (duplicateIngredientError(error)) {
+            try { await refreshEditingRecipe(context.recipeId!, context); }
+            catch { requireEditingRecipeRefresh(context, "conflict"); }
+          }
+          throw error;
+        }
+      },
       acknowledge: () => undefined,
       refresh: () => refreshAfterIngredientWrite(context),
       requireRefresh: () => requireEditingRecipeRefresh(context),
@@ -285,19 +295,11 @@ const Recipes: React.FC = () => {
     });
   };
 
-  const deleteIngredientFromEditingRecipe = async (ingredientId: number) => {
-    const context = recipeContext();
-    if (!showModal || !context.recipeId || !ensureRecipeMutationAllowed(context)) return;
-    await commitEditorWrite({
-      write: () => fetcher(`/api/recipes/${context.recipeId}/ingredients/${ingredientId}`, {
-        method: 'DELETE', headers: recipeHeaders(context),
-      }),
-      acknowledge: () => undefined,
-      refresh: () => refreshAfterIngredientWrite(context),
-      requireRefresh: () => requireEditingRecipeRefresh(context),
-      isCurrent: () => isCurrentRecipeContext(context),
-    });
-  };
+  const addIngredientToEditingRecipe = (ingredient: { ingredient_id: number; quantity: string; unit: string }) =>
+    mutateRecipeIngredient('POST', ingredient.ingredient_id, JSON.stringify(ingredient));
+
+  const deleteIngredientFromEditingRecipe = (ingredientId: number) =>
+    mutateRecipeIngredient('DELETE', ingredientId);
 
   const handleCreateRecipe = async (name: string, ingredients: any[], plannedYield?: number | null) => {
     const context = recipeContext();
@@ -317,7 +319,7 @@ const Recipes: React.FC = () => {
       success(t('recipeCreated'));
     } catch (error) {
       if (!isCurrentRecipeContext(context)) return;
-      showError(t(error instanceof Error && error.message === 'Failed to add ingredient' ? 'failedToAddIngredient' : 'failedToCreateRecipe'));
+      void loadRecipes();
       throw error;
     }
   };
@@ -585,6 +587,7 @@ const Recipes: React.FC = () => {
         onCloneRecipe={cloneRecipe}
         onYieldSaved={handleYieldSaved}
         refreshRequired={editingRecipeNeedsRefresh || editingRecipeNeedsRefreshRef.current}
+        refreshConflict={recipeRefreshLocks.current.get(selectedRecipeRefreshKey) === "conflict"}
         onRefreshRequired={() => requireEditingRecipeRefresh(recipeContext())}
         onRefresh={() => editingRecipe?.id ? refreshEditingRecipe(editingRecipe.id) : Promise.resolve()}
         onAddIngredientToRecipe={addIngredientToEditingRecipe}
