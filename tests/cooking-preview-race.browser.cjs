@@ -491,7 +491,8 @@ async function main() {
     await page.getByRole('button',{name:'Save rates'}).click();
     await page.getByText('Saved',{exact:true}).waitFor();
     assert.equal(savedRate.energy,'120');
-    await page.getByLabel('Energy method').selectOption('devices');
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Equipment estimate', exact: true }).click();
     await page.getByLabel('Equipment name').fill('Dryer');
     await page.getByLabel('Device count').fill('2');
     await page.getByLabel('Watts per device').fill('600');
@@ -502,13 +503,15 @@ async function main() {
     await page.getByRole('button',{name:'Save rates'}).click();
     await page.getByText('6.00 kWh',{exact:true}).waitFor();
     assert.deepEqual(savedRate,{hourly_rate:'600',currency:'RSD',tariff:'20',devices:[{name:'Dryer',count:2,watts:'600',hours:'5'}]});
-    await page.getByLabel('Energy method').selectOption('meter');
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Measured kWh', exact: true }).click();
     assert.equal(await page.getByLabel('kWh',{exact:true}).inputValue(),'');
     await page.getByLabel('kWh',{exact:true}).fill('5,5');
     await page.getByRole('button',{name:'Save rates'}).click();
     await page.getByText('Saved',{exact:true}).waitFor();
     assert.deepEqual(savedRate,{hourly_rate:'600',currency:'RSD',tariff:'20',kwh:'5.5'});
-    await page.getByLabel('Energy method').selectOption('flat');
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Flat cost', exact: true }).click();
     await page.getByLabel('Energy per run').fill('120');
     await page.getByRole('button',{name:'Save rates'}).click();
     await page.getByText('Saved',{exact:true}).waitFor();

@@ -1,3 +1,4 @@
+import SelectDropdown from './SelectDropdown';
 import React, { useState } from 'react';
 import useSWR from 'swr';
 import { Button, Form } from 'react-bootstrap';
@@ -61,10 +62,10 @@ export function OrderPortions({ item, apply, editing, toggle, assortment }: {
     {draft?.portions.map((row,i) => {
       const patch = (fields:Partial<typeof row>) => change({...draft,portions:draft.portions.map((p,j)=>i===j?{...p,...fields}:p)});
       return <div key={i} className="mb-2">
-        <Form.Select disabled={!assortment} aria-label={t('recipe')} value={row.recipe_id} onChange={e=>patch({recipe_name:undefined,recipe_id:Number(e.target.value)})}>
-          {!recipes?.some(r=>r.id===row.recipe_id)&&<option value={row.recipe_id}>#{row.recipe_id}</option>}
-          {recipes?.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
-        </Form.Select>
+        <SelectDropdown isDisabled={busy || !assortment} aria-label={t('recipe')}
+          options={recipes?.map(r=>({value:r.id,label:r.name})) ?? []}
+          value={{value:row.recipe_id,label:recipes?.find(r=>r.id===row.recipe_id)?.name ?? '#'+row.recipe_id}}
+          onChange={({value}:{value:number})=>patch({recipe_name:undefined,recipe_id:value})}/>
         <div className="d-flex align-items-center gap-1 mt-1">
           <Form.Control disabled={assortment} aria-label={t('quantity')} type="number" min="1" value={row.count||''} onChange={e=>patch({count:Number(e.target.value)})}/> ×
           <Form.Control disabled={assortment} aria-label={t('cookingFinishedGrams')} inputMode="decimal" value={row.grams} onChange={e=>patch({grams:e.target.value.replace(',','.')})}/> g

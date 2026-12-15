@@ -1,3 +1,4 @@
+import SelectDropdown from './SelectDropdown';
 import React, { useState } from 'react';
 import { Button, Form } from 'react-bootstrap';
 import useTranslation from 'next-translate/useTranslation';
@@ -88,15 +89,13 @@ export function RateSettings() {
       <p className="small mt-2">{t('pc_ratesHint')}</p>
       <div className="d-flex gap-2 flex-wrap align-items-end mb-3">
         {rate('hourly_rate')}
-        <label>{t('pc_method')}
-          <Form.Select value={mode} onChange={event=>{
-            const choice=event.target.value as Mode;
+        <SelectDropdown label={t('pc_method')} isDisabled={busy || selectedWorkspace?.role==='viewer'}
+          isSearchable={false} value={{value:mode,label:t('pc_'+mode)}}
+          options={(['flat','meter','devices'] as const).map(m=>({value:m,label:t('pc_'+m)}))}
+          onChange={({value:choice}:{value:Mode})=>{
             setSelection(choice);
             update(choice==='devices'?{devices:devices.length?devices:[emptyDevice()],kwh:undefined}:mode==='devices'?{kwh:undefined}:{});
-          }}>
-            {(['flat','meter','devices'] as const).map(m=><option key={m} value={m}>{t('pc_'+m)}</option>)}
-          </Form.Select>
-        </label>
+          }}/>
         {mode==='flat'?rate('energy'):<>{mode==='meter'&&rate('kwh')}{rate('tariff')}</>}
       </div>
       {mode==='devices'&&<>

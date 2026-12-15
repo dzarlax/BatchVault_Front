@@ -1,3 +1,4 @@
+import SelectDropdown from './SelectDropdown';
 import React, { useState } from 'react';
 import { Button, Form, Modal } from 'react-bootstrap';
 import useTranslation from 'next-translate/useTranslation';
@@ -20,22 +21,21 @@ export function packingPayload(value?:PackagingSummary): PackagingInput|undefine
 }
 
 const decimal=(text:string)=>text.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
-type RowProps = {product:number; rows:PackagingRow[]; materials:Material[]; onChange:(rows:PackagingRow[])=>void; defaults?:boolean};
-function Rows({product,rows,materials,onChange,defaults}:RowProps) {
+type RowProps = {disabled:boolean; product:number; rows:PackagingRow[]; materials:Material[]; onChange:(rows:PackagingRow[])=>void; defaults?:boolean};
+function Rows({disabled,product,rows,materials,onChange,defaults}:RowProps) {
   const {t}=useTranslation('common');
   return <>
     {rows.map((row,i)=>{
       const update=(change:Partial<PackagingRow>)=>onChange(rows.map((r,j)=>j===i?{...r,...change}:r));
       return <div className="d-flex flex-wrap align-items-end gap-2 my-2" key={i}>
-        <label>{t('bagMaterial')}
-          <Form.Select value={row.material_id} onChange={e=>update({material_id:Number(e.target.value)})}>
-            {!materials.some(m=>m.id===row.material_id)&&<option value={row.material_id}>#{row.material_id}</option>}
-            {materials.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-          </Form.Select>
-        </label>
-        <label>{t('bagSize')}<Form.Select value={+row.half} onChange={e=>update({half:e.target.value==='1'})}>
-          <option value={0}>{t('bagWhole')}</option><option value={1}>{t('bagHalf')}</option>
-        </Form.Select></label>
+        <SelectDropdown label={t('bagMaterial')} isDisabled={disabled}
+          options={materials.map(m=>({value:m.id,label:m.name}))}
+          value={{value:row.material_id,label:materials.find(m=>m.id===row.material_id)?.name ?? '#'+row.material_id}}
+          onChange={({value}:{value:number})=>update({material_id:value})}/>
+        <SelectDropdown label={t('bagSize')} isDisabled={disabled} isSearchable={false}
+          options={[{value:0,label:t('bagWhole')},{value:1,label:t('bagHalf')}]}
+          value={{value:+row.half,label:t(row.half?'bagHalf':'bagWhole')}}
+          onChange={({value}:{value:number})=>update({half:value===1})}/>
         {(['filled','spoiled'] as const).map(k=>defaults&&k==='spoiled'?null:
           <label key={k}>{t(k==='spoiled'?'bagSpoiled':defaults?'bagPerUnit':'bagFilled')}
             <Form.Control style={{width:'6rem'}} type="number" min={defaults?1:0} step={1} value={Number.isNaN(row[k])?'':row[k]}
@@ -72,7 +72,7 @@ export function PackagingEditor({summary,draft,products,disabled,onChange,curren
       const rows=value.rows.filter(r=>r.product_id===p.value);
       return <div key={p.value} className="mb-2"><strong>{p.label}</strong>
         {!rows.length&&<span className="ms-2">{t('bagSkipped')}</span>}
-        <Rows product={p.value} materials={data?.materials??[]} rows={rows} onChange={next=>onChange({
+        <Rows disabled={disabled} product={p.value} materials={data?.materials??[]} rows={rows} onChange={next=>onChange({
           rows:[...value.rows.filter(r=>r.product_id!==p.value),...next],
           unrecorded:[...value.unrecorded.filter(id=>id!==p.value),...(next.length?[]:[p.value])]
         })}/>
@@ -140,11 +140,12 @@ export function PackagingSettings({products}:{products:{id:number;name:string}[]
         </fieldset>
         <hr/>
         <fieldset disabled={!!material}>
-          <label>{t('bagDefault')}<Form.Select value={product} disabled={!!edit} onChange={e=>setProduct(Number(e.target.value))}>
-            <option value="0">—</option>{products.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
-          </Form.Select></label>
+          <SelectDropdown label={t('bagDefault')} isDisabled={saving || !!material || !!edit}
+            options={[{value:0,label:'—'},...products.map(p=>({value:p.id,label:p.name}))]}
+            value={{value:product,label:products.find(p=>p.id===product)?.name ?? '—'}}
+            onChange={({value}:{value:number})=>setProduct(value)}/>
           {!!product&&<div className="mt-2">
-            <Rows product={product} rows={rows} materials={data.materials} defaults onChange={setEdit}/>
+            <Rows disabled={saving || !!material} product={product} rows={rows} materials={data.materials} defaults onChange={setEdit}/>
             {edit&&<><Button className="ms-2" disabled={edit.some(r=>!Number.isSafeInteger(r.filled)||r.filled<=0)} onClick={()=>save('defaults/'+product,{rows:edit.map(({material_id,half,filled})=>({material_id,half,count:filled}))})}>{t('save')}</Button>
             <Button variant="link" onClick={()=>setEdit(undefined)}>{t('cancel')}</Button></>}
           </div>}
