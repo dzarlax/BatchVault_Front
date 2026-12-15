@@ -64,6 +64,7 @@ async function main() {
   const planStarted = new Promise(resolve => { resolvePlanStarted = resolve; });
   const prepStarted = new Promise(resolve => { resolvePrepStarted = resolve; });
   const packingStarted = new Promise(resolve => { resolvePackingStarted = resolve; });
+  let savedOrder;
   const errors = [];
   const duplicateKeyWarnings = [];
   await context.route(`${api}/**`, async route => {
@@ -74,7 +75,17 @@ async function main() {
     let result = {};
     if (pathName === '/api/workspaces') result = [workspace];
     else if (pathName === '/api/workspaces/current') result = workspace;
+    else if (pathName === '/api/orders' && method === 'POST') {
+      savedOrder=request.postDataJSON();
+      result={...savedOrder,id:123};
+    }
+    else if (pathName === '/api/clients') result=[{id:1,name:'QA Client',surname:'Fixture'}];
+    else if (pathName === '/api/orders/line-preview') result={
+      configuration:request.postDataJSON().configuration || {version:1,portions:[{recipe_id:31,grams:'100',count:1}],note:''},
+      reference_price:100,cost_price:50,quote_token:'fixture'
+    };
     else if (pathName === '/api/orders') result = [order];
+    else if (pathName === '/api/packaging') result = { currency: 'RSD', materials: [{ id: 1, name: 'Large bag', unit_cost: '12' }], defaults: [] };
     else if (pathName === '/api/products') result = [product];
     else if (pathName === '/api/recipes') { recipeFetches++; result = [recipeFixture]; }
     else if (pathName === '/api/workspace-ingredients') result = [];
@@ -96,7 +107,13 @@ async function main() {
     } else if (pathName === '/api/cooking-runs/778/packing-preview' && method === 'POST') {
       packingCalls++;
       if (packingCalls === 1) { resolvePackingStarted(); await firstPacking.promise; result = { total_packs: 1, consumption: [], remaining: [] }; }
-      else result = { total_packs: 2, consumption: [], remaining: [] };
+      else {
+        const spoiled = request.postDataJSON().packaging?.rows[0].spoiled || 0;
+        result = { total_packs: 2, consumption: [], remaining: [], packaging: {
+          rows: [{ product_id: 51, material_id: 1, name: 'Large bag', filled: 5, half: true, spoiled, unit_cost: '12', equivalents: spoiled ? '3.0' : '2.5', cost: spoiled ? '36' : '30' }],
+          unrecorded: [], filled: 5, spoiled, total: spoiled ? '36.00' : '30.00', currency: 'RSD', quote: 'test',
+        } };
+      }
     }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(result) });
   });
@@ -116,6 +133,29 @@ async function main() {
   });
 
   try {
+    await page.setViewportSize({width:390,height:844});
+    await page.goto(web+'/orders');
+    await page.getByRole('button',{name:'Create Order'}).first().click();
+    const modal=page.getByRole('dialog');
+    await modal.getByRole('combobox').first().click();
+    await page.getByRole('option',{name:/QA Client/}).first().click();
+    await modal.getByRole('combobox').last().click();
+    await page.getByRole('option',{name:/QA 100/}).first().click();
+    await modal.getByLabel('Agreed unit price').fill('80');
+    await modal.getByRole('button',{name:'Flavours and portions per unit'}).click();
+    await modal.getByLabel('Packing instructions').fill('Pack separately');
+    await modal.getByLabel('Quantity',{exact:true}).last().fill('2');
+    await modal.getByLabel('Finished grams').fill('50');
+    await modal.getByRole('button',{name:'Review costs'}).click();
+    await modal.locator('.order-item-card').getByRole('button',{name:'Save Changes'}).click();
+    assert.equal(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    await modal.getByRole('button',{name:'Save Changes'}).last().click();
+    await modal.waitFor({state:'hidden'});
+    assert.equal(savedOrder.items[0].price,80);
+    assert.equal(savedOrder.items[0].cost_price,50);
+    assert.equal(savedOrder.items[0].quote_token,'fixture');
+    assert.equal(savedOrder.items[0].configuration.portions[0].count,2);
+    await page.setViewportSize({width:1280,height:900});
     await page.goto(`${web}/cooking`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'Plan a batch' }).waitFor();
     await page.getByRole('checkbox', { name: /#104/ }).check();
@@ -182,17 +222,23 @@ async function main() {
     await page.locator('.cooking-pack-list input').first().fill('2');
     firstPacking.resolve();
     await page.waitForTimeout(300);
-    assert.equal(await page.getByText(/Total packs: 1/).count(), 0, 'An obsolete later-packing response must not restore its summary');
+    assert.equal(await page.getByText(/Sale units: 1/).count(), 0, 'An obsolete later-packing response must not restore its summary');
     assert.equal(await page.getByRole('button', { name: 'Save this packing' }).isDisabled(), true, 'Changed packing counts require a fresh preview');
     await page.getByRole('button', { name: 'Preview packing' }).click();
-    await page.getByText(/Total packs: 2/).waitFor();
+    await page.getByText(/Sale units: 2/).waitFor();
 
+    await page.getByText(/30.00 RSD/).first().waitFor();
+    await page.getByLabel('Spoiled', { exact: true }).fill('1');
+    assert.equal(await page.getByRole('button', { name: 'Save this packing' }).isDisabled(), true);
+    await page.getByRole('button', { name: 'Preview packing' }).click();
+    await page.getByText(/36.00 RSD/).first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Save this packing' }).isEnabled(), true);
     const laterCount = page.locator('.cooking-pack-list input').first();
     await laterCount.fill('-1');
     await page.getByText('Enter a whole pack count of zero or more for each product.').waitFor();
     assert.equal(await page.getByRole('button', { name: 'Preview packing' }).isDisabled(), true);
     assert.equal(await page.getByRole('button', { name: 'Save this packing' }).isDisabled(), true);
-    assert.equal(await page.getByText(/Total packs: 2/).count(), 0, 'An old packing summary must disappear for a negative count');
+    assert.equal(await page.getByText(/Sale units: 2/).count(), 0, 'An old packing summary must disappear for a negative count');
     await laterCount.fill('1.5');
     await page.getByText('Enter a whole pack count of zero or more for each product.').waitFor();
     assert.equal(await page.getByRole('button', { name: 'Preview packing' }).isDisabled(), true);
@@ -261,8 +307,239 @@ async function main() {
     assert.equal(await page.getByLabel(/Recipe base weight/).inputValue(), '4000');
     const calculatorRows = await page.locator('.modal.show .list-group').innerText();
     assert.match(calculatorRows, /200(?:\.00)?\s*g/, `Expected reopened calculator to rescale from edited weight; got: ${calculatorRows}`);
+    workspace.capabilities.cooking_v1 = true;
+    page.setDefaultTimeout(5000);
+    await page.route(api + '/api/packages', route => route.fulfill({ json: [{ ...product.package, net_weight_g: null }] }));
+    const secondOrder = { ...order, id: 105, items: [{ ...order.items[0], id: 2, product_id: 52 }] };
+    await page.route(api + '/api/orders', route => route.fulfill({ json: [order, secondOrder] }));
+    let quoteCalls = 0;
+    let writes = 0;
+    const quotes = [];
+    await page.route(api + '/api/cooking/plan-preview', route => {
+      const body = route.request().postDataJSON();
+      quotes.push(body);
+      quoteCalls++;
+      if (quoteCalls === 1) return route.fulfill({ status: 400, json: { code: 'recipe_missing', error: 'Catalog', issues: [
+        { order_id: 104, product_id: 51, code: 'recipe_missing', action: 'edit_product' },
+        { order_id: 104, product_id: 51, package_id: 61, code: 'package_weight_missing', action: 'edit_package' },
+      ] } });
+      const result = planPreview('QA test recipe');
+      const flavor = result.plan.flavors[0];
+      delete flavor.suggested_meat_g;
+      flavor.recipe_snapshot.ingredients.push({ recipe_ingredient_id: 313, name: 'QA second base', type: 'base', quantity: '100', unit: 'g' });
+      flavor.base_recipe_ingredient_id = body.base_selections?.['31'];
+      result.stock.lots = [{ id: 81, name: 'QA pack', kind: 'packaged', unit: 'pcs' }, { id: 82, name: 'QA loose', kind: 'bulk', unit: 'g' }];
+      result.stock_options = [{ lot_id: 81, max_quantity: '1.000' }, { lot_id: 82, max_quantity: '50.125' }];
+      flavor.target_finished_g = writes || body.stock_uses?.length ? '250.000' : '350.000';
+      result.plan.products[0].components = [{ recipe_id: 31, quantity_g: '100.000' }];
+      result.plan.products.push({ id: 52, name: 'QA 250 g pack', net_weight_g: '250', components: [{ recipe_id: 31, quantity_g: '250' }] });
+      result.plan.order_lines = [{ order_id: 104, product_id: 51, quantity: 1 }, { order_id: 105, product_id: 52, quantity: 1 }];
+      flavor.issues = result.plan.issues = [{ code: flavor.base_recipe_ingredient_id ? 'planned_yield_missing' : 'base_selection_required', recipe_id: 31 }];
+      return route.fulfill({ json: result });
+    });
+    await page.route(api + '/api/cooking-runs', route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      writes++;
+      return route.fulfill({ status: 409, json: { code: 'stale_source', error: 'Refresh' } });
+    });
+    await page.goto(`${web}/cooking`, { waitUntil: 'domcontentloaded' });
+    const selected = page.getByRole('checkbox', { name: /#104/ });
+    const calculate = page.getByRole('button', { name: 'Preview plan' });
+    const create = page.getByRole('button', { name: 'Start cooking run' });
+    await selected.check();
+    await page.getByRole('checkbox', { name: /#105/ }).check();
+    await calculate.click();
+    await page.getByText(/Assign a cooking recipe/).waitFor();
+    await page.getByText(/Set the net weight/).waitFor();
+    assert.match(await page.locator('a[href*="editProduct"]').first().getAttribute('href'), /workspace=7&editProduct=51/);
+    await page.getByRole('button', { name: /#61/ }).click();
+    await page.locator('#reviewPackageInitialization').waitFor();
+    await page.locator('.modal.show').getByText('QA 100 g pack').waitFor();
+    await page.locator('.modal.show').getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(await selected.isChecked(), true);
+    await calculate.click();
+    assert.equal(await create.isDisabled(), true);
+    await page.locator('.cooking-flavor-card input[role=combobox]').click();
+    await page.getByRole('option', { name: /QA second base/ }).click();
+    await page.getByText(/Yield unknown/).waitFor();
+    assert.equal(await page.getByText(/Previous preview/).count(), 0);
+    assert.equal(writes, 0);
+    assert.equal(quoteCalls, 3);
+    assert.equal(quotes.at(-1).base_selections['31'], 313);
+    const addPack = page.getByRole('button', { name: '+ QA pack · #81' });
+    await addPack.click();
+    await page.locator('.cooking-flavor-card').getByText('250 g').waitFor();
+    assert.equal(await addPack.isDisabled(), true);
+    assert.deepEqual(quotes.at(-1).stock_uses, [{ lot_id: 81, quantity: '1' }]);
+    await page.getByRole('button', { name: 'Remove QA pack · #81' }).click();
+    await page.locator('.cooking-flavor-card').getByText('350 g').waitFor();
+    assert.equal(quotes.at(-1).stock_uses, undefined);
+    const loose = page.getByLabel('QA loose · #82 (g)');
+    await loose.fill('50.126');
+    assert.equal(await calculate.isDisabled(), true);
+    assert.equal(await create.isDisabled(), true);
+    await loose.fill('50,125');
+    await calculate.click();
+    await page.locator('.cooking-flavor-card').getByText('250 g').waitFor();
+    assert.deepEqual(quotes.at(-1).stock_uses, [{ lot_id: 82, quantity: '50.125' }]);
+    await page.getByRole('button', { name: 'Remove QA loose · #82' }).click();
+    await page.locator('.cooking-flavor-card').getByText('350 g').waitFor();
+    assert.equal(writes, 0);
+    await create.click();
+    await page.locator('.cooking-preview .alert-warning').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('.cooking-actions button').disabled);
+    assert.equal(await create.isDisabled(), true);
+    await calculate.click();
+    await page.getByText(/Previous preview.*350 g/).waitFor();
+    await page.locator('.cooking-flavor-card').getByText('250 g').waitFor();
+    const quantities = await page.locator('.cooking-flavor-card').innerText();
+    assert.match(quantities, /Ordered: 350 g/);
+    assert.match(quantities, /From stock: 100 g/);
+    assert.match(quantities, /To cook: 250 g/);
+    assert.equal(await create.isEnabled(), true);
+    assert.equal(await selected.isChecked(), true);
+    assert.equal(writes, 1);
+    assert.deepEqual(quotes.at(-1).order_ids, [104, 105]);
+    await page.getByText('#104 · QA 100 g pack × 1, #105 · QA 250 g pack × 1').first().waitFor();
+    await page.getByRole('button', { name: 'Reset base selections' }).click();
+    assert.equal(await create.isDisabled(), true);
+    await calculate.click();
+    await page.getByText(/Choose the main ingredient for this flavor/).waitFor();
+    assert.equal(quotes.at(-1).base_selections, undefined);
+    assert.equal(await create.isDisabled(), true);
+
+    const draft = cookingRun(777, 'draft');
+    draft.plan_input.stock_uses = [{ lot_id: 81, quantity: '1.000' }];
+    draft.plan_input.base_selections = { 31: 999 };
+    draft.plan_input.extras = [{ recipe_id: 31, finished_g: '20.5' }];
+    draft.plan.order_lines = [{ order_id: 104, product_id: 51, quantity: 1 }];
+    draft.plan.products[0].components = [{ recipe_id: 31, quantity_g: '100' }];
+    delete draft.plan.flavors[0].suggested_meat_g;
+    draft.plan.flavors[0].issues = [{ code: 'planned_yield_missing' }];
+    let savedPlan;
+    await page.route(api + '/api/cooking-runs/777', route => route.fulfill({ json: draft }));
+    await page.route(api + '/api/cooking/plan-preview', route => {
+      const body = route.request().postDataJSON();
+      if (body.base_selections?.['31'] === 999) return route.fulfill({ status: 400, json: { code: 'invalid_base_selection', error: 'Unknown base' } });
+      const result = planPreview('Valid new plan');
+      result.stock.lots = [{ id: 81, name: 'QA pack', kind: 'packaged', unit: 'pcs' }];
+      result.stock_options = [{ lot_id: 81, max_quantity: '1.000' }];
+      const flavor = result.plan.flavors[0];
+      flavor.recipe_snapshot.ingredients.push({ recipe_ingredient_id: 313, name: 'QA new base', type: 'base', quantity: '100.000', unit: 'g' });
+      flavor.base_recipe_ingredient_id = body.base_selections?.['31'];
+      flavor.suggested_meat_g = flavor.base_recipe_ingredient_id ? '175.500' : null;
+      return route.fulfill({ json: result });
+    });
+    await page.route(api + '/api/cooking-runs/777/plan', route => {
+      savedPlan = route.request().postDataJSON();
+      draft.version++;
+      draft.date = savedPlan.date;
+      draft.plan_input.base_selections = savedPlan.base_selections;
+      return route.fulfill({ json: draft });
+    });
+    await page.goto(`${web}/cooking/777`, { waitUntil: 'domcontentloaded' });
+    await page.getByText('Extra: 20.5 g').waitFor();
+    await page.getByText('From stock: 20.5 g').waitFor();
+    assert.equal(await page.getByText(/— g/).count(), 0);
+    await page.getByLabel('Batch date').fill('2026-12-31');
+    const recalculate = page.getByRole('button', { name: 'Preview current orders' });
+    await recalculate.click();
+    await page.getByRole('button', { name: 'Reset base selections' }).click();
+    await recalculate.click();
+    await page.locator('.cooking-flavor-card input[role=combobox]').click();
+    await page.getByRole('option', { name: /QA new base/ }).click();
+    await page.getByText(/175.5 g/).waitFor();
+    await page.getByRole('button', { name: 'Remove QA pack · #81' }).click();
+    assert.equal(savedPlan, undefined);
+    await page.getByRole('button', { name: 'Confirm and replace plan' }).click();
+    await page.getByRole('button', { name: 'Confirm and replace plan' }).waitFor({ state: 'hidden' });
+    assert.equal(savedPlan.date, '2026-12-31');
+    assert.deepEqual(savedPlan.stock_uses, []);
+    assert.equal(savedPlan.run_id, 777);
+    assert.equal(savedPlan.version, 1);
+    assert.deepEqual(savedPlan.base_selections, { 31: 313 });
+    // Enable the new capability only after exercising the legacy workflow.
+    workspace.capabilities.production_profit_v1 = true;
+    await context.route(api+'/api/orders/104/profit',route=>route.fulfill({json:{
+      currency:'RSD',earned:true,coverage:'measured',issues:[],revenue:'3500',
+      estimated_profit:'750',cost:'3100',profit:'400',before_labor:'1100'
+    }}));
+    await page.goto(web+'/orders');
+    await page.getByRole('button',{name:'Edit #104',exact:true}).click();
+    await page.locator('.modal-body').getByText(/After labour.*400/).waitFor();
+    assert.doesNotMatch(await page.locator('.modal-footer').innerText(),/750|profit/i);
+    let savedCost, savedRate, costCalls = 0;
+    await context.route(api+'/api/cooking/cost-settings', route => {
+      if (route.request().method()==='PUT') savedRate=route.request().postDataJSON();
+      if (savedRate?.devices) return route.fulfill({json:{...savedRate,kwh:'6.00'}});
+      return route.fulfill({json:savedRate||{currency:'RSD',hourly_rate:'600'}});
+    });
+    await context.route(api+'/api/cooking-runs/779/cost-preview',route=>{
+      costCalls++;
+      return route.fulfill({json:{currency:'RSD',quote:'cost-'+costCalls,coverage:'rate_based',issues:[],
+        ingredients:[{key:'meat',name:'Chicken',recipe_id:31,unit:'g',quantity:'3000',amount:'1800'}],
+        flavors:[{recipe_id:31,cost:'2700',per_100g:'300'}],products:[],energy:'120',production_labor:'600'}});
+    });
+    await context.route(api+'/api/cooking-runs/779/results',route=>{
+      savedCost=route.request().postDataJSON().cost;
+      return route.fulfill({status:409,json:{code:'stale_cost'}});
+    });
+    await page.setViewportSize({width:375,height:800});
+    await page.goto(web+'/cooking',{waitUntil:'domcontentloaded'});
+    await page.getByText(/Production rates/).first().click();
+    await page.getByLabel('Energy per run').fill('120');
+    await page.getByRole('button',{name:'Save rates'}).click();
+    await page.getByText('Saved',{exact:true}).waitFor();
+    assert.equal(savedRate.energy,'120');
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Equipment estimate', exact: true }).click();
+    await page.getByLabel('Equipment name').fill('Dryer');
+    await page.getByLabel('Device count').fill('2');
+    await page.getByLabel('Watts per device').fill('600');
+    await page.getByLabel('Hours',{exact:true}).fill('5');
+    await page.getByLabel('Price per kWh').fill('20');
+    await page.getByRole('button',{name:'Add equipment'}).click();
+    await page.getByRole('button',{name:'Remove equipment'}).last().click();
+    await page.getByRole('button',{name:'Save rates'}).click();
+    await page.getByText('6.00 kWh',{exact:true}).waitFor();
+    assert.deepEqual(savedRate,{hourly_rate:'600',currency:'RSD',tariff:'20',devices:[{name:'Dryer',count:2,watts:'600',hours:'5'}]});
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Measured kWh', exact: true }).click();
+    assert.equal(await page.getByLabel('kWh',{exact:true}).inputValue(),'');
+    await page.getByLabel('kWh',{exact:true}).fill('5,5');
+    await page.getByRole('button',{name:'Save rates'}).click();
+    await page.getByText('Saved',{exact:true}).waitFor();
+    assert.deepEqual(savedRate,{hourly_rate:'600',currency:'RSD',tariff:'20',kwh:'5.5'});
+    await page.getByRole('combobox', { name: 'Energy method' }).press('ArrowDown');
+    await page.getByRole('option', { name: 'Flat cost', exact: true }).click();
+    await page.getByLabel('Energy per run').fill('120');
+    await page.getByRole('button',{name:'Save rates'}).click();
+    await page.getByText('Saved',{exact:true}).waitFor();
+    assert.deepEqual(savedRate,{hourly_rate:'600',currency:'RSD',energy:'120'});
+    await page.goto(web+'/cooking/779',{waitUntil:'domcontentloaded'});
+    await page.locator('.cooking-actual-grid input[inputmode="decimal"]').first().fill('900');
+    const review=page.getByRole('button',{name:'Review costs'});
+    const saveOutput=page.getByRole('button',{name:'Save output'});
+    assert.equal(await saveOutput.isDisabled(),true);
+    await page.getByLabel('Production minutes').fill('60');
+    await review.click();
+    await page.getByText(/Chicken/).first().waitFor();
+    await page.getByLabel('Line total').fill('0');
+    assert.equal(await saveOutput.isDisabled(),true);
+    await page.getByLabel(/I checked actual/).check();
+    await review.click();
+    await page.getByText('Based on rates',{exact:true}).waitFor();
+    assert.equal(await page.locator('fieldset').last().evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await saveOutput.click();
+    await page.getByLabel('Production minutes').filter({visible:true}).waitFor();
+    await page.waitForFunction(()=>document.querySelector('fieldset input[placeholder="600"]') && !document.body.innerText.includes('Based on rates'));
+    assert.equal(await saveOutput.isDisabled(),true);
+    assert.equal(savedCost.quote,'cost-2');
+    assert.equal(savedCost.confirmed,true);
+    assert.equal(savedCost.overrides[0].amount,'0');
+    assert.equal(savedCost.production_minutes,'60');
     assert.deepEqual(errors, []);
-    process.stdout.write(JSON.stringify({ result: 'passed', checks: ['late-plan-response-discarded-after-extras-edit', 'create-and-stock-journal-quota-failures-release-busy-without-writing', 'late-preparation-response-discarded-after-weight-edit', 'later-pack-preview-invalidated-after-count-edit', 'negative-and-fractional-pack-counts-block-preview-and-save', 'server-calculator-clears-stale-rows-on-reopen', 'same-id-recipe-content-refresh-reconciles-replacement-base', 'zero-recipe-row-id-ingredient-keys', 'legacy-calculator-recomputes-on-reopen'], calls: { planCalls, prepCalls, packingCalls, recipeFetches }, blockedMutations: mutationRequests.length, pageErrors: errors.length, duplicateKeyWarnings: duplicateKeyWarnings.length }) + '\n');
+    process.stdout.write(JSON.stringify({ result: 'passed', checks: ['mobile-price-and-portions','profit-after-labour','equipment-to-meter-to-flat','cost-settings','cost-review-requote-zero','cost-409-invalidates','packaging-waste-invalidates-quote', 'pack-ceiling-and-removal', 'bulk-decimal-and-stale-save', 'remove-held-pack-on-replan', 'auto-preview-create-and-replan', 'ordered-extra-stock-net-grams', 'replan-date-and-invalid-base-reset', 'catalog-blockers-and-package-editor', 'explicit-base-and-missing-yield', 'conflict-requires-review', 'late-plan-response-discarded-after-extras-edit', 'create-and-stock-journal-quota-failures-release-busy-without-writing', 'late-preparation-response-discarded-after-weight-edit', 'later-pack-preview-invalidated-after-count-edit', 'negative-and-fractional-pack-counts-block-preview-and-save', 'server-calculator-clears-stale-rows-on-reopen', 'same-id-recipe-content-refresh-reconciles-replacement-base', 'zero-recipe-row-id-ingredient-keys', 'legacy-calculator-recomputes-on-reopen'], calls: { planCalls, prepCalls, packingCalls, recipeFetches }, mockedWrites: writes, pageErrors: errors.length, duplicateKeyWarnings: duplicateKeyWarnings.length }) + '\n');
   } finally {
     firstPlan.resolve(); firstPrep.resolve(); firstPacking.resolve();
     await context.close();

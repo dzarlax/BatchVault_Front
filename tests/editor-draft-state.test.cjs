@@ -306,3 +306,13 @@ test('empty ingredient responses trigger rollback and failed rollback retains th
   }), error => error.message === 'Failed to add ingredient');
   assert.deepEqual(writes.map(write => write.method), ['POST', 'POST', 'DELETE']);
 });
+
+test('order portions dirty the draft and a refreshed quote alone does not', () => {
+  const initial = order();
+  initial.items[0].configuration = {version:1,portions:[{recipe_id:11,grams:'100',count:2}],note:''};
+  const baseline = orderEditorSnapshot(initial);
+  initial.items[0].quote_token = 'new';
+  assert.equal(orderEditorIsDirty(baseline,initial),false);
+  initial.items[0].configuration.portions[0].count=3;
+  assert.equal(orderEditorIsDirty(baseline,initial),true);
+});

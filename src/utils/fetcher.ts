@@ -11,6 +11,7 @@ export const setAuthErrorHandler = (handler: () => void) => {
 class FetchError extends Error {
   status: number;
   code?: string;
+  issues?: unknown[];
   field?: string;
   value?: string;
   import_id?: number;
@@ -27,6 +28,7 @@ class FetchError extends Error {
     // Include structured error data if available
     if (errorData) {
       this.code = errorData.code;
+      if (Array.isArray(errorData.issues)) this.issues = errorData.issues;
       this.import_id = errorData.import_id;
       this.field = errorData.field;
       this.value = errorData.value;

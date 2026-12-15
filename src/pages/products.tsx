@@ -1,3 +1,4 @@
+import { PackagingSettings } from '../components/Packaging';
 import { productEditorErrors, productEditorIsDirty, productEditorSnapshot } from '../utils/productEditorState';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ProductCostingEditor from '../components/products/ProductCostingEditor';
@@ -153,6 +154,16 @@ const Products = () => {
     baseline.current = productEditorSnapshot({ name: product.name, description: product.description || '', price: String(product.price), cost: String(effectiveProductCost(product) ?? ''), image: product.image || product.image_url || '', packageId: product.package_id, draft, recipeIds: selected.map(row => row.value) });
     setShowProductModal(true);
   };
+
+  const handledLink = useRef(false);
+  useEffect(() => {
+    if (!router.isReady || handledLink.current || !isWorkspaceReady || router.query.workspace !== selectedWorkspaceId ||
+        !products || !recipes || !packages || packagesError || recipesError || showProductModal || showPackageModal) return;
+    const product = products.find(row => row.id === Number(router.query.editProduct));
+    if (!product) return;
+    handledLink.current = true;
+    handleEditProduct(product);
+  }, [router.isReady, router.query, selectedWorkspaceId, isWorkspaceReady, products, recipes, packages, packagesError, recipesError, showProductModal, showPackageModal]);
 
   const editorValues = { name, description, price, cost, image, packageId, draft: costingDraft, recipeIds: selectedRecipes.map(row => row.value), conversionChoice };
   const validationErrors = productEditorErrors(editorValues, modern, draftValid(costingDraft, packages?.find(pkg => pkg.id === packageId)?.net_weight_g), packages?.find(pkg => pkg.id === packageId)?.net_weight_g);
@@ -315,6 +326,7 @@ const Products = () => {
             </p>
           )}
         </div>
+        {cookingEnabled && products && <PackagingSettings key={cookingOperationScope(selectedWorkspaceId)} products={products}/> }
         <Button
           className="btn btn-primary"
           onClick={openNewProduct}

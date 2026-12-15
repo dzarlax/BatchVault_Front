@@ -15,6 +15,7 @@ export const orderEditorSnapshot = (values: OrderEditorValues): string => JSON.s
   comment: values.comment,
   items: values.items.map(item => ({
     numbers: [item.product_id, item.quantity, item.price, item.cost_price].map(authoredNumber),
+    configuration: item.configuration, reset: item.reset_configuration,
     costSource: item.cost_source || '',
   })),
 });

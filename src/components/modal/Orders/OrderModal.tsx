@@ -1,6 +1,10 @@
+import useSWR from 'swr';
+import { workspaceFetcher, workspaceKey } from '../../../utils/workspaceSWR';
+import { OrderPortions, portionText } from '../../OrderPortions';
 import React from 'react';
+import { ProfitPanel } from '../../ProductionProfit';
 import ProductComposition from '../../products/ProductComposition';
-import { OrderItem, Product } from '../../../types/api';
+import { Order, OrderItem, Product } from '../../../types/api';
 import { calculatedSnapshot, costSourceLabel, supportedCostSnapshot } from '../../../utils/costing';
 import { Modal, Form, Button, FormControl } from 'react-bootstrap';
 import { FaTimes } from 'react-icons/fa';
@@ -23,6 +27,8 @@ interface Client {
 }
 
 interface OrderModalProps {
+  orderId?: number;
+  patchItem: (index:number, patch:Partial<OrderItem>)=>void;
   products?: Product[];
   show: boolean;
   onClose: () => void;
@@ -49,7 +55,7 @@ interface OrderModalProps {
 }
 
 const OrderModal: React.FC<OrderModalProps> = ({
-  show,
+  show, orderId, patchItem,
   onClose,
   onSave,
   clientOptions,
@@ -85,13 +91,20 @@ const OrderModal: React.FC<OrderModalProps> = ({
       ...clientOptions.filter(option => option.value !== archivedClientId)]
     : clientOptions;
   const selectedClient = availableClients.find(option => option.value === clientId);
+  const [openLine,setOpenLine] = React.useState<number|null>(null);
+  const [stale,setStale] = React.useState(false);
+  const {data:currentOrder} = useSWR<Order>(workspaceKey('/api/orders/'+orderId,selectedWorkspaceId,stale && !!orderId && show), workspaceFetcher);
   const pricesValid = items.every(item => Number.isFinite(item.price) && item.price >= 0);
   const costsValid = items.every(item => Number.isFinite(item.cost_price) && item.cost_price >= 0);
   const saveOrder = async () => {
+    if (items.some(i=>i.price===0) && !window.confirm(t('oaFree'))) return;
     setSaveError('');
     try { await onSave(); }
     catch (error) {
-      setSaveError(t((error as { status?: number }).status === 409 ? 'costingQuoteChanged' : 'failedToSaveOrder'));
+      const failure = error as {code?:string;status?:number};
+      setStale(failure.code==='order_changed');
+      setSaveError(t(failure.code==='order_changed' ? 'oaStale' : failure.code==='configuration_locked' ? 'oaLocked'
+        : failure.status===409 ? 'costingQuoteChanged' : 'failedToSaveOrder'));
     }
   };
   const busy = React.useRef(false);
@@ -117,7 +130,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
       baseline.current = orderEditorSnapshot(draftValues);
     }
     if (!show) {
-      baseline.current = null;
+      baseline.current = null; setOpenLine(null); setStale(false);
       setSaveError('');
       operationVersion.current++;
       busy.current = false;
@@ -138,7 +151,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
   React.useEffect(() => () => { operationVersion.current++; }, []);
   const closeWhenIdle = () => {
     if (busy.current) return;
-    if (orderEditorIsDirty(baseline.current, draftValues) && !window.confirm(t('uiDiscardUnsaved'))) return;
+    if ((openLine!=null || orderEditorIsDirty(baseline.current, draftValues)) && !window.confirm(t('uiDiscardUnsaved'))) return;
     onClose();
   };
 
@@ -196,7 +209,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
                     <Button
                       variant="ghost"
                       size="sm"
-                      onClick={() => handleRemoveItem(index)}
+                      disabled={openLine!=null} aria-label={t("delete")} onClick={() => handleRemoveItem(index)}
                     >
                       <FaTimes />
                     </Button>
@@ -206,7 +219,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
                     <div className="form-row">
                       <Form.Group className="flex-1">
                         <SelectDropdown
-                          isDisabled={isBusy}
+                          isDisabled={isBusy || openLine!=null}
                           options={productOptions}
                           value={item.product_id > 0 ? (productOptions.find(option => option.value === item.product_id) ?? { value: item.product_id, label: t('costingUnavailableProduct', { id: item.product_id }) }) : null}
                           onChange={option => handleProductChange(index, option?.value || 0)}
@@ -231,35 +244,53 @@ const OrderModal: React.FC<OrderModalProps> = ({
 
                     <div className="form-row">
                       <Form.Group className="flex-1">
-                        <Form.Label>{t('price')}</Form.Label>
+                        <Form.Label>{t('oaUnit')}</Form.Label>
                         <FormControl
                           type="number"
                           min="0"
                           step="0.01"
-                          readOnly
+                          aria-label={t('oaUnit')}
+                          disabled={!item.product_id}
+                          onChange={event => handleItemChange(index,'price',event.target.value.trim()?Number(event.target.value):NaN)}
                           value={Number.isFinite(item.price) ? item.price : ''}
                         />
+                        {item.product_id>0 && Number.isFinite(item.price) && <div className="small my-1">
+                          {t('totalPrice')} · {(item.price*item.quantity).toFixed(2)} {selectedCurrency}
+                          {item.reference_price!=null && <>
+                            <div>{t('oaCatalogue')} · {item.reference_price} {selectedCurrency}</div>
+                            {item.price!==item.reference_price && <>
+                              <div>{t('pc_discount')} · {((item.reference_price-item.price)*item.quantity).toFixed(2)} {selectedCurrency}</div>
+                              <Button variant="outline-secondary" size="sm" onClick={()=>patchItem(index,{price:item.reference_price})}>{t('oaRestore')}</Button>
+                            </>}
+                          </>}
+                        </div>}
                         {item.product_id > 0 && (item.price === 0
                           ? <Form.Text>{t('orderFreeLine')}</Form.Text>
                           : (!Number.isFinite(item.price) || item.price < 0) && <Form.Text className="text-danger">{t('orderPriceMissing')}</Form.Text>)}
                       </Form.Group>
 
+                    </div>
+                    <details className="my-2">
+                      <summary>{t('costPrice')} · {Number.isFinite(item.cost_price)? item.cost_price : '—'} {selectedCurrency}</summary>
                       <Form.Group className="flex-1">
                         <Form.Label>{t('costPrice')}</Form.Label>
                         <FormControl
                           type="number"
                           min="0"
                           step="0.01"
-                          readOnly={!supportedCostSnapshot(item.cost_snapshot) || calculatedSnapshot(item.cost_snapshot) || item.cost_source === 'recipe' || item.cost_source === 'assortment'}
+                          readOnly={!!item.quote_token || !!item.configuration || !supportedCostSnapshot(item.cost_snapshot) || calculatedSnapshot(item.cost_snapshot) || item.cost_source === 'recipe' || item.cost_source === 'assortment'}
                           value={Number.isFinite(item.cost_price) ? item.cost_price : ''}
                           onChange={event => handleItemChange(index, 'cost_price', event.target.value.trim() ? Number(event.target.value) : Number.NaN)}
                         />
                       </Form.Group>
-                    </div>
+                    </details>
+                    {item.product_id>0 && (openLine==null || openLine===index) &&
+                      <OrderPortions assortment={products.find(p=>p.id===item.product_id)?.product_type==="assortment"} key={item.product_id} item={item} editing={openLine===index}
+                        toggle={open=>setOpenLine(open?index:null)} apply={patch=>patchItem(index,patch)} />}
                     {!supportedCostSnapshot(item.cost_snapshot) && <p className="small text-warning">{t('productSnapshotReadOnly')}</p>}
-                    <ProductComposition product={products.find(product => product.id === item.product_id)} snapshot={item.cost_snapshot} historical={Boolean(item.cost_snapshot || (item.id && !item.cost_source))} />
+                    {!item.configuration && <ProductComposition product={products.find(product => product.id === item.product_id)} snapshot={item.cost_snapshot} historical={Boolean(item.cost_snapshot || (item.id && !item.cost_source))} />}
                     <p className="small text-secondary mb-1">{item.id && !item.cost_source ? t('costingSavedOrderCost') : t('costingCurrentEstimate')} · {costSourceLabel(item.cost_snapshot?.source || item.cost_source, t)}</p>
-                    {!item.cost_snapshot && (item.cost_source === 'recipe' || item.cost_source === 'assortment') && <Button size="sm" variant="outline-secondary" onClick={() => void runOperation(() => handleRefreshItemCost(index))}>{t('costingRefreshEstimate')}</Button>}
+                    {!item.configuration && !item.quote_token && !item.cost_snapshot && (item.cost_source === 'recipe' || item.cost_source === 'assortment') && <Button size="sm" variant="outline-secondary" onClick={() => void runOperation(() => handleRefreshItemCost(index))}>{t('costingRefreshEstimate')}</Button>}
                   </div>
                 </div>
               ))}
@@ -273,9 +304,16 @@ const OrderModal: React.FC<OrderModalProps> = ({
           </div>
           </fieldset>
         </Form>
+        {show && orderId && !orderEditorIsDirty(baseline.current,draftValues) && <ProfitPanel order={orderId}/>}
       </Modal.Body>
       <Modal.Footer>
-        {saveError && <div role="alert" className="alert alert-danger w-100">{saveError}</div>}
+        {saveError && <div role="alert" className="alert alert-danger w-100">{saveError}
+          {stale && currentOrder && <details>
+            <summary>#{currentOrder.id} · {t(currentOrder.status)}</summary>
+            <div>{currentOrder.comment}</div>
+            {currentOrder.items.map(i=><div key={i.id}>{products.find(p=>p.id===i.product_id)?.name || '#'+i.product_id} · {i.quantity} × {i.price} {selectedCurrency} {portionText(i.configuration)}</div>)}
+          </details>}
+        </div>}
         {items.length > 0 && pricesValid && costsValid && (
           <div className="order-summary me-auto">
             <div className="summary-row">
@@ -284,21 +322,10 @@ const OrderModal: React.FC<OrderModalProps> = ({
                 {items.reduce((sum, item) => sum + (item.price * item.quantity), 0).toFixed(2)} {selectedCurrency || ''}
               </span>
             </div>
-            <div className="summary-row">
-              <span className="summary-label text-secondary">{t('totalCost')}:</span>
-              <span className="summary-value text-secondary">
-                {items.reduce((sum, item) => sum + (item.cost_price * item.quantity), 0).toFixed(2)} {selectedCurrency || ''}
-              </span>
-            </div>
-            <div className="summary-row">
-              <span className="summary-label text-success">{t('profit')}:</span>
-              <span className="summary-value text-success fw-bold">
-                {(
-                  items.reduce((sum, item) => sum + (item.price * item.quantity), 0) -
-                  items.reduce((sum, item) => sum + (item.cost_price * item.quantity), 0)
-                ).toFixed(2)} {selectedCurrency || ''}
-              </span>
-            </div>
+            {(!orderId || orderEditorIsDirty(baseline.current,draftValues)) && <div className="summary-row">
+              <span>{t('pc_estimated_profit')}</span>
+              <span>{items.reduce((sum,i)=>sum+(i.price-i.cost_price)*i.quantity,0).toFixed(2)} {selectedCurrency}</span>
+            </div>}
           </div>
         )}
         <Button variant="outline-secondary" className="me-2" onClick={closeWhenIdle} disabled={isBusy}>
@@ -307,7 +334,7 @@ const OrderModal: React.FC<OrderModalProps> = ({
         <Button
           variant="primary"
           onClick={() => void runOperation(saveOrder)}
-          disabled={isBusy || items.length === 0 || !selectedClient || !pricesValid || !costsValid || (clientsFailed && clientId !== archivedClientId) || items.some(item => !supportedCostSnapshot(item.cost_snapshot) || !item.product_id)}
+          disabled={stale || openLine!=null || isBusy || items.length === 0 || !selectedClient || !pricesValid || !costsValid || (clientsFailed && clientId !== archivedClientId) || items.some(item => !supportedCostSnapshot(item.cost_snapshot) || !item.product_id)}
         >
           {t('saveChanges')}
         </Button>
