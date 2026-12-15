@@ -21,7 +21,7 @@ export const workspaceFetcher = ([endpoint, workspaceId]: WorkspaceSWRKey) => fe
 export const refreshOrderViews = (workspaceId: string | null) => {
   if (!workspaceId) return;
   return Promise.allSettled(
-    ['/api/orders', '/api/dashboard', '/api/dashboard/profit'].map(endpoint =>
+    ['/api/orders', '/api/dashboard', '/api/dashboard/profit', '/api/dashboard/production-profit'].map(endpoint =>
       mutate(workspaceKey(endpoint, workspaceId))
     )
   );

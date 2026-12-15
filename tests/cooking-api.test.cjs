@@ -223,3 +223,18 @@ test('late completion preserves a newer operation in the same workspace', () => 
     delete global.window;
   }
 });
+
+test('flavor demand includes assorted products, extras and stock without rounding intermediate values', () => {
+  const plan = {
+    flavors: [{ recipe_id: 1, target_finished_g: '250.000' }],
+    products: [{ id: 2, components: [{ recipe_id: 1, quantity_g: '100.001' }, { recipe_id: 3, quantity_g: '50' }] }],
+    order_lines: [{ order_id: 17, product_id: 2, quantity: 3 }],
+  };
+  const input = { order_ids: [17], extras: [{ recipe_id: 1, finished_g: '0.007' }] };
+  assert.deepEqual(cooking.flavorDemand(plan, input, 1), { ordered: '300.003', extra: '0.007', stock: '50.01' });
+  assert.equal(cooking.flavorDemand(plan, undefined, 1), null);
+  assert.equal(cooking.flavorDemand({ ...plan, products: [] }, input, 1), null);
+  assert.equal(cooking.flavorDemand({ ...plan, order_lines: [] }, input, 1), null);
+  plan.flavors[0].target_finished_g = '300.011';
+  assert.equal(cooking.flavorDemand(plan, input, 1), null);
+});

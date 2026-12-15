@@ -3,7 +3,17 @@
 
 // ===================== ORDER TYPES =====================
 
+export interface LineConfiguration {
+  version: 1;
+  portions: { recipe_id: number; recipe_name?: string; grams: string; count: number }[];
+  note?: string;
+}
+
 export interface OrderItem {
+  reference_price?: number;
+  configuration?: LineConfiguration;
+  reset_configuration?: boolean;
+  quote_token?: string;
   id?: number;
   cost_snapshot?: CostSnapshot | null;
   cost_source?: CostMode;
@@ -16,6 +26,7 @@ export interface OrderItem {
 export interface Order {
   id: number;
   client_id: number;
+  date?: string;
   client_archived?: boolean;
   status: OrderStatus;
   comment?: string;
@@ -126,7 +137,7 @@ export interface Ingredient {
 }
 
 export interface Workspace {
-  capabilities?: { product_types_v1?: boolean; cooking_v1?: boolean };
+  capabilities?: { product_types_v1?: boolean; cooking_v1?: boolean; production_profit_v1?: boolean };
   id: number;
   name: string;
   slug: string;

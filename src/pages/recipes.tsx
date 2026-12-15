@@ -343,6 +343,17 @@ const Recipes: React.FC = () => {
   const hasLoadedRecipes = recipesWorkspaceId === selectedWorkspaceId && loadedFilter === String(filterIngredient);
   const hasReadError = filteredReadError || recipesError || ingredientsError;
   const referencesUnavailable = !workspaceIngredients || Boolean(ingredientsError);
+  const handledLink = useRef(false);
+  useEffect(() => {
+    if (!router.isReady || handledLink.current || !isWorkspaceReady || router.query.workspace !== selectedWorkspaceId ||
+        !hasLoadedRecipes || referencesUnavailable || showModal || showCreateModal) return;
+    const recipe = recipes.find(row => row.id === Number(router.query.editRecipe));
+    if (!recipe) return;
+    handledLink.current = true;
+    setSelectedRecipeId(recipe.id);
+    setEditingRecipe(recipe);
+    setShowModal(true);
+  }, [router.isReady, router.query, selectedWorkspaceId, isWorkspaceReady, recipes, hasLoadedRecipes, referencesUnavailable, showModal, showCreateModal]);
   const retryReads = () => {
     void Promise.allSettled([mutateRecipeNames(), mutateIngredients(), ...(filterIngredient ? [loadRecipes()] : [])]);
   };

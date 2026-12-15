@@ -11,8 +11,8 @@ import { workspaceFetcher, workspaceKey } from '../../../utils/workspaceSWR';
 import { Product, ProductPackage } from '../../../types/api';
 import { decimalInput, invalidateCosting } from '../../../utils/costing';
 
-interface PackageModalProps { show: boolean; onClose: () => void; onPackageCreated: (pkg: ProductPackage) => void; }
-export default function PackageModal({ show, onClose, onPackageCreated }: PackageModalProps) {
+interface PackageModalProps { initialId?: number; show: boolean; onClose: () => void; onPackageCreated: (pkg: ProductPackage) => void; }
+export default function PackageModal({ initialId, show, onClose, onPackageCreated }: PackageModalProps) {
   const { t } = useTranslation('common');
   const titleId = `package-modal-title-${useId()}`;
   const { auth } = useAuth();
@@ -34,6 +34,10 @@ export default function PackageModal({ show, onClose, onPackageCreated }: Packag
     const pkg = packages.find(item => item.id === id);
     setEditingId(id); setName(pkg?.name ?? ''); setWeight(pkg?.net_weight_g == null ? '' : String(pkg.net_weight_g)); setCost(pkg?.unit_cost == null ? '' : String(pkg.unit_cost)); setReviewed(false); setError('');
   };
+  const initialReady = Boolean(initialId && packages.some(pkg => pkg.id === initialId));
+  useEffect(() => {
+    if (show && initialReady) choose(initialId);
+  }, [show, initialReady, initialId, selectedWorkspaceId]);
   const save = async () => {
     const parsedWeight = weight.trim() ? decimalInput(weight) : null;
     const parsedCost = cost.trim() ? decimalInput(cost) : null;
@@ -60,6 +64,7 @@ export default function PackageModal({ show, onClose, onPackageCreated }: Packag
     <Form.Group controlId="packageUnitCost" className="mb-3"><Form.Label>{t('costingPackageUnitCost')}</Form.Label><Form.Control inputMode="decimal" value={cost} onChange={e => setCost(e.target.value)} placeholder={t('costingUnknown')} /><Form.Text>{t('costingPackageCostHelp')}</Form.Text></Form.Group>
     {editingId !== 0 && <div className="mb-3"><strong>{t('costingLinkedProducts')}</strong>{products ? <ul>{linked.map(product => <li key={product.id}>{product.name}</li>)}</ul> : <p>{t('costingLoadingLinked')}</p>}{!linked.length && products && <p>{t('costingNoLinkedProducts')}</p>}</div>}
     {current?.net_weight_g == null && linked.length > 0 && <Form.Check id="reviewPackageInitialization" checked={reviewed} onChange={e => setReviewed(e.target.checked)} label={t('costingReviewPackageWeight')} />}
+    {!established && linked.length > 0 && <Button variant="link" onClick={() => { choose(0); setName(t('costingCopyName', { name })); }}>{t('costingCopyFormat')}</Button>}
     {established && <Alert variant="info">{t('costingEstablishedWeight')}<div><Button size="sm" variant="outline-primary" onClick={() => { setEditingId(0); setName(t('costingCopyName', { name })); setReviewed(false); }}>{t('costingCopyFormat')}</Button></div></Alert>}
   </Modal.Body><Modal.Footer><Button variant="outline-secondary" disabled={saving} onClick={onClose}>{t('cancel')}</Button><Button disabled={saving || !isWorkspaceReady} onClick={save}>{saving ? t('costingSaving') : t('costingSaveFormat')}</Button></Modal.Footer></Modal>;
 }

@@ -81,7 +81,7 @@ const run = async () => {
     const packInputs = page.locator('.cooking-pack-list input');
     await packInputs.nth(findLabel('classic')).fill('4');
     await page.getByRole('button', { name: 'Preview packing' }).click();
-    await page.getByText('Total packs: 4').waitFor({ timeout: 20000 });
+    await page.getByText('Sale units: 4').waitFor({ timeout: 20000 });
     await page.screenshot({ path: path.join(evidenceDir, '03-first-packing.png'), fullPage: true });
     await page.getByRole('button', { name: 'Save output' }).click();
     await page.getByText('You can pack remaining stock in multiple partial sessions.').waitFor({ timeout: 20000 });

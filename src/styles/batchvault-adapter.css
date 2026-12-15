@@ -3309,3 +3309,8 @@ h6,
 @media (max-width: 991.98px) {
   .cooking-backline .btn-link { padding-left: 52px; }
 }
+
+@media (max-width: 480px) {
+  .cooking-extra-controls { grid-template-columns: minmax(0, 1fr); }
+  .cooking-order-table .table td { white-space: normal; overflow-wrap: anywhere; }
+}

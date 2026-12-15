@@ -1,7 +1,7 @@
 import fetcher from './fetcher';
 import { getApiUrl } from './runtimeConfig';
 import type {
-  CookingAdjustmentInput, CookingPackingInput, CookingPackingPreview, CookingPlanInput,
+  CookingPlan, CookingAdjustmentInput, CookingPackingInput, CookingPackingPreview, CookingPlanInput,
   CookingPlanPreview, CookingPreparationInput, CookingResultInput, CookingRun, CookingStock,
 } from '../types/cooking';
 
@@ -114,7 +114,7 @@ export const cookingApiFor = (workspaceId?: string | null, requester: CookingReq
   run: (id: number) => request<CookingRun>(requester, `/api/cooking-runs/${id}`, 'GET', undefined, workspaceId),
   preparationPreview: (body: CookingPreparationInput) => request(requester, '/api/cooking/preparation-preview', 'POST', body, workspaceId),
   savePreparation: (id: number, body: CookingPreparationInput) => request<CookingRun>(requester, `/api/cooking-runs/${id}/preparation`, 'PUT', body, workspaceId),
-  packingPreview: (id: number, body: { lines: CookingPackingInput['lines']; sources?: CookingPackingInput['sources']; actual_usable_g?: { recipe_id: number; quantity_g: string }[] }) => request<CookingPackingPreview>(requester, `/api/cooking-runs/${id}/packing-preview`, 'POST', body, workspaceId),
+  packingPreview: (id: number, body: { packaging?: CookingPackingInput['packaging']; lines: CookingPackingInput['lines']; sources?: CookingPackingInput['sources']; actual_usable_g?: { recipe_id: number; quantity_g: string }[] }) => request<CookingPackingPreview>(requester, `/api/cooking-runs/${id}/packing-preview`, 'POST', body, workspaceId),
   results: (id: number, body: CookingResultInput) => request<CookingRun>(requester, `/api/cooking-runs/${id}/results`, 'POST', body, workspaceId),
   pack: (id: number, body: CookingPackingInput) => request<CookingRun>(requester, `/api/cooking-runs/${id}/packings`, 'POST', body, workspaceId),
   archive: (id: number, body: { version: number; operation_id: string }) => request<CookingRun>(requester, `/api/cooking-runs/${id}/archive`, 'POST', body, workspaceId),
@@ -163,6 +163,45 @@ export const normalizeMassQuantityToGrams = (quantity: string, unit: string) => 
   const gramsFraction = digits.slice(decimalPosition).replace(/0+$/, '');
   return gramsFraction ? `${integer}.${gramsFraction}` : integer;
 };
+
+// The cooking API uses numeric(14,3). Keep arithmetic in integer milligrams.
+function milligrams(raw: string): bigint | null {
+  if (typeof raw !== 'string' || !/^\d+(?:\.\d+)?$/.test(raw)) return null;
+  const [whole, fraction = ''] = raw.split('.');
+  if (/[1-9]/.test(fraction.slice(3))) return null;
+  return BigInt(whole + fraction.slice(0, 3).padEnd(3, '0'));
+}
+
+const gramsText = (value: bigint) => {
+  const digits = value.toString().padStart(4, '0');
+  return (digits.slice(0, -3) + '.' + digits.slice(-3)).replace(/\.?0+$/, '');
+};
+
+export function flavorDemand(plan: CookingPlan, input: CookingPlanInput | undefined, recipeId: number) {
+  const flavor = plan.flavors.find(row => row.recipe_id === recipeId);
+  const target = milligrams(flavor?.target_finished_g);
+  if (target === null || !input || !Array.isArray(plan.order_lines) || !Array.isArray(plan.products)) return null;
+  if (input.order_ids?.some(id => !plan.order_lines.some(line => line.order_id === id))) return null;
+  let ordered = 0n;
+  let extra = 0n;
+  for (const line of plan.order_lines) {
+    const product = plan.products.find(row => row.id === line.product_id);
+    if (!product?.components?.length || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) return null;
+    for (const component of product.components) {
+      const amount = milligrams(component.quantity_g);
+      if (!component.recipe_id || amount === null || amount <= 0n) return null;
+      if (component.recipe_id === recipeId) ordered += amount * BigInt(line.quantity);
+    }
+  }
+  for (const row of input.extras || []) {
+    const amount = milligrams(row.finished_g);
+    if (!row.recipe_id || amount === null) return null;
+    if (row.recipe_id === recipeId) extra += amount;
+  }
+  const stock = ordered + extra - target;
+  if (stock < 0n || ordered + extra === 0n) return null;
+  return { ordered: gramsText(ordered), extra: gramsText(extra), stock: gramsText(stock) };
+}
 
 export const displayGrams = (value?: string | null) => {
   if (!value) return '—';

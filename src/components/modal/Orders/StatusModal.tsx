@@ -9,6 +9,7 @@ interface StatusOption {
 }
 
 interface StatusModalProps {
+  total: string;
   show: boolean;
   onClose: () => void;
   onSave: () => void;
@@ -18,7 +19,7 @@ interface StatusModalProps {
 }
 
 const StatusModal: React.FC<StatusModalProps> = ({
-  show,
+  total, show,
   onClose,
   onSave,
   statusOptions,
@@ -45,7 +46,7 @@ const StatusModal: React.FC<StatusModalProps> = ({
       </Modal.Body>
       <Modal.Footer>
         <Button variant="secondary" onClick={onClose}>{t('close')}</Button>
-        <Button variant="primary" onClick={onSave}>{t('saveChanges')}</Button>
+        <Button variant="primary" onClick={onSave}>{status==='finished' ? t('oaPaid')+' · '+total : t('saveChanges')}</Button>
       </Modal.Footer>
     </Modal>
   );

@@ -1,3 +1,4 @@
+import { portionText } from '../components/OrderPortions';
 import { useSavedOrderRead } from '../hooks/useSavedOrderRead';
 import { refreshOrderItemEstimate } from '../utils/orderHelpers';
 import { effectiveProductCost, costIssues, invalidateCosting } from '../utils/costing';
@@ -93,6 +94,7 @@ const Orders = () => {
     setItems(
       order.items
         ? order.items.map((item) => ({
+            configuration: item.configuration, reference_price: item.reference_price,
             id: item.id, cost_snapshot: item.cost_snapshot,
             product_id: item.product_id,
             quantity: item.quantity,
@@ -123,7 +125,7 @@ const Orders = () => {
           router.push('/auth/signin');
           return;
       }
-      const order = { client_id: clientId, status, comment, items };
+      const order = { client_id: clientId, status, comment, items, expected_updated_at: editingOrder?.updated_at || undefined };
 
       if (editingOrder) {
         await fetcher(`/api/orders/${editingOrder.id}`, {
@@ -224,13 +226,13 @@ const Orders = () => {
       const updatedItems = [...items];
       const original = editingOrder?.items.find(row => row.id === items[index].id);
       if (original && original.product_id === product_id) {
-        updatedItems[index] = { id: original.id, product_id: original.product_id, quantity: updatedItems[index].quantity, price: original.price, cost_price: original.cost_price, cost_snapshot: original.cost_snapshot };
+        updatedItems[index] = { configuration: original.configuration, reference_price: original.reference_price, id: original.id, product_id: original.product_id, quantity: updatedItems[index].quantity, price: original.price, cost_price: original.cost_price, cost_snapshot: original.cost_snapshot };
         setItems(updatedItems);
         return;
       }
       const cost = effectiveProductCost(product);
       if (cost == null) { showError(costIssues(product.cost_estimate, t)); return; }
-      updatedItems[index] = { ...updatedItems[index], product_id, price: product.price, cost_price: cost, cost_snapshot: undefined, cost_source: product.cost_mode || 'manual' };
+      updatedItems[index] = { id: updatedItems[index].id, quantity: updatedItems[index].quantity, reference_price: product.price, product_id, price: product.price, cost_price: cost, cost_snapshot: undefined, cost_source: product.cost_mode || 'manual' };
       setItems(updatedItems);
     }
   };
@@ -494,7 +496,7 @@ const Orders = () => {
                 <th>{t('items')}</th>
                 <th>{t('total')}</th>
                 <th>{t('cost')}</th>
-                <th>{t('profit')}</th>
+                <th>{t('pc_estimated_profit')}</th>
                 <th className="text-end">{t('actions')}</th>
               </tr>
             </thead>
@@ -524,8 +526,8 @@ const Orders = () => {
                       {order.items?.map((item) => {
                         const product = products.find((p) => p.id === item.product_id);
                         return (
-                          <div key={item.product_id} className="small">
-                            {product ? product.name : t("unknownProduct")} x {item.quantity}
+                          <div key={item.id} className="small">
+                            {product ? product.name : t("unknownProduct")} x {item.quantity} {portionText(item.configuration)}
                           </div>
                         );
                       })}
@@ -586,8 +588,8 @@ const Orders = () => {
               <div className="order-mobile-card-meta"><time dateTime={order.created_at}>{new Date(order.created_at).toLocaleDateString(router.locale)}</time></div>
               <div className="order-mobile-card-total"><span>{t('total')}</span><strong>{formatCurrency(totals.revenue)}</strong></div>
               <details className="order-mobile-card-details"><summary>{t('orderDetails')}</summary>
-                <ul>{order.items?.map((item, index) => <li key={item.id || index}>{products.find(product => product.id === item.product_id)?.name || t('unknownProduct')} × {item.quantity}</li>)}</ul>
-                <dl><dt>{t('cost')}</dt><dd>{formatCurrency(totals.cost)}</dd><dt>{t('profit')}</dt><dd>{formatCurrency(totals.profit)}</dd></dl>
+                <ul>{order.items?.map((item, index) => <li key={item.id || index}>{products.find(product => product.id === item.product_id)?.name || t('unknownProduct')} × {item.quantity} {portionText(item.configuration)}</li>)}</ul>
+                <dl><dt>{t('cost')}</dt><dd>{formatCurrency(totals.cost)}</dd><dt>{t('pc_estimated_profit')}</dt><dd>{formatCurrency(totals.profit)}</dd></dl>
                 {order.comment && <p>{order.comment}</p>}
               </details>
               <div className="order-mobile-card-actions">
@@ -603,6 +605,7 @@ const Orders = () => {
 
       {/* Modals */}
       <OrderModal
+        orderId={editingOrder?.id}
         show={showOrderModal || showCreateOrderModal}
         onClose={handleCloseOrderModal}
         onSave={editingOrder ? handleSaveOrderChanges : handleCreateOrder}
@@ -625,6 +628,7 @@ const Orders = () => {
         handleRefreshItemCost={handleRefreshItemCost}
         handleQuantityChange={handleQuantityChange}
         handleItemChange={handleItemChange}
+        patchItem={(index, patch) => setItems(current => current.map((row,i) => i===index ? {...row,...patch} : row))}
         handleRemoveItem={handleRemoveItem}
         handleAddItem={handleAddItem}
       />
@@ -641,6 +645,7 @@ const Orders = () => {
 
       <StatusModal
         show={showStatusModal}
+        total={formatCurrency(orders.find(o=>o.id===statusOrderId)?.items?.reduce((sum,i)=>sum+i.price*i.quantity,0) ?? NaN)}
         onClose={() => setShowStatusModal(false)}
         onSave={handleSaveStatusChange}
         statusOptions={statusOptions}

@@ -9,6 +9,7 @@ import { useRouter } from 'next/router';
 import fetcher from '../utils/fetcher';
 import { useAuth, withAuth } from '../utils/authContext';
 import LoadingState from '../components/LoadingState';
+import { ProfitPanel } from '../components/ProductionProfit';
 import OrderModal from '../components/modal/Orders/OrderModal';
 import StatusModal from '../components/modal/Orders/StatusModal';
 import DeleteModal from '../components/modal/Orders/DeleteModal';
@@ -215,6 +216,7 @@ const Dashboard = () => {
     setItems(
       order.items
         ? order.items.map((item) => ({
+            configuration: item.configuration, reference_price: item.reference_price,
             id: item.id, cost_snapshot: item.cost_snapshot,
             product_id: item.product_id,
             quantity: item.quantity,
@@ -244,7 +246,7 @@ const Dashboard = () => {
           router.push('/auth/signin');
           return;
       }
-      const order = { client_id: clientId, status, comment, items };
+      const order = { client_id: clientId, status, comment, items, expected_updated_at: editingOrder?.updated_at || undefined };
 
       if (editingOrder) {
         await fetcher(`/api/orders/${editingOrder.id}`, {
@@ -283,13 +285,13 @@ const Dashboard = () => {
       const updatedItems = [...items];
       const original = editingOrder?.items.find(row => row.id === items[index].id);
       if (original && original.product_id === product_id) {
-        updatedItems[index] = { id: original.id, product_id: original.product_id, quantity: updatedItems[index].quantity, price: original.price, cost_price: original.cost_price, cost_snapshot: original.cost_snapshot };
+        updatedItems[index] = { configuration: original.configuration, reference_price: original.reference_price, id: original.id, product_id: original.product_id, quantity: updatedItems[index].quantity, price: original.price, cost_price: original.cost_price, cost_snapshot: original.cost_snapshot };
         setItems(updatedItems);
         return;
       }
       const cost = effectiveProductCost(product);
       if (cost == null) { showError(costIssues(product.cost_estimate, t)); return; }
-      updatedItems[index] = { ...createOrderItemFromProduct(product), id: items[index].id, cost_source: product.cost_mode || 'manual' };
+      updatedItems[index] = { ...createOrderItemFromProduct(product), reference_price: product.price, id: items[index].id, cost_source: product.cost_mode || 'manual' };
       setItems(updatedItems);
     }
   };
@@ -498,6 +500,7 @@ const Dashboard = () => {
           </Col>
         </Row>
 
+        <ProfitPanel />
         {/* Profit Analytics Section */}
         <div className="section-header mb-3">
           <h4 className="section-title d-flex align-items-center gap-2">
@@ -530,7 +533,7 @@ const Dashboard = () => {
 
             <Col xs={12} md={6} xxl={3}>
               <MetricCard
-                title={t('totalProfit')}
+                title={t('pc_estimated_profit')}
                 value={money(profitData.total_profit)}
                 icon={<FaChartLine size={20} />}
                 iconVariant="success"
@@ -539,7 +542,7 @@ const Dashboard = () => {
 
             <Col xs={12} md={6} xxl={3}>
               <MetricCard
-                title={`${t('profit')} / ${t('order').toLowerCase()}`}
+                title={`${t('pc_estimated_profit')} / ${t('order').toLowerCase()}`}
                 value={profitData.order_count > 0 ? money(profitData.total_profit / profitData.order_count) : '—'}
                 icon={<FaCheckCircle size={20} />}
                 iconVariant="info"
@@ -784,6 +787,7 @@ const Dashboard = () => {
 
       {/* Order Modal */}
       <OrderModal
+        orderId={editingOrder?.id}
         show={showOrderModal}
         onClose={handleCloseOrderModal}
         onSave={handleSaveOrderChanges}
@@ -806,6 +810,7 @@ const Dashboard = () => {
         handleRefreshItemCost={handleRefreshItemCost}
         handleQuantityChange={handleQuantityChange}
         handleItemChange={handleItemChange}
+        patchItem={(index, patch) => setItems(current => current.map((row,i) => i===index ? {...row,...patch} : row))}
         handleRemoveItem={handleRemoveItem}
         handleAddItem={handleAddItem}
       />
@@ -813,6 +818,7 @@ const Dashboard = () => {
       {/* Status Modal */}
       <StatusModal
         show={showStatusModal}
+        total={money(orders.find(o=>o.id===statusOrderId)?.items?.reduce((sum,i)=>sum+i.price*i.quantity,0) ?? NaN)}
         onClose={() => setShowStatusModal(false)}
         onSave={handleSaveStatusChange}
         statusOptions={statusOptions}
