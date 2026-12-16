@@ -1,3 +1,4 @@
+import PurchaseRate from '../../PurchaseRate';
 import { decimalInput } from '../../../utils/costing';
 import React, { useState, useEffect, useId } from 'react';
 import { Modal, Form, Button, Row, Col, Alert, InputGroup } from 'react-bootstrap';
@@ -238,6 +239,8 @@ const AddPriceModal: React.FC<AddPriceModalProps> = ({
               </Form.Group>
             </Col>
           </Row>
+          <PurchaseRate price={decimalInput(price)} quantity={decimalInput(quantity)} unit={unit}
+            profile={workspaceIngredients?.find(item => item.ingredient_id === Number(ingredientId))?.unit_profile} />
         </Modal.Body>
         <Modal.Footer>
           <Button variant="outline-secondary" onClick={onClose} disabled={isLoading}>

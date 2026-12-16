@@ -1,3 +1,4 @@
+import PurchaseRate from '../components/PurchaseRate';
 import React, { useCallback, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { Button, Table } from 'react-bootstrap';
@@ -225,6 +226,7 @@ const Ingredients: React.FC = () => {
                   <td data-label={t('latestPrice')}>
                     {workspaceIngredient.latest_price ? (
                       <div className="text-secondary small">
+                        <PurchaseRate {...workspaceIngredient.latest_price} profile={workspaceIngredient.unit_profile} />
                         <div>
                           {workspaceIngredient.latest_price.price} {selectedCurrency || ''} / {workspaceIngredient.latest_price.quantity} {t(workspaceIngredient.latest_price.unit)}
                         </div>

@@ -1,3 +1,4 @@
+import PurchaseRate from '../components/PurchaseRate';
 import { decimalInput, invalidateCosting } from '../utils/costing';
 import { useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
@@ -52,6 +53,10 @@ const Prices = () => {
   const { data: prices, error: pricesError, mutate: mutatePrices } = useSWR<Price[]>(
     workspaceKey('/api/prices', selectedWorkspaceId, auth.isAuthenticated && isWorkspaceReady),
     workspaceFetcher
+  );
+  const profiles = useMemo(
+    () => new Map(workspaceIngredients?.map(item => [item.ingredient_id, item.unit_profile] as const)),
+    [workspaceIngredients]
   );
   const ingredients = useMemo(
     () => workspaceIngredients?.map((workspaceIngredient) => workspaceIngredient.ingredient) || [],
@@ -345,7 +350,10 @@ const Prices = () => {
                   <IngredientTypeBadge type={price.ingredient.type} label={t(price.ingredient.type)} />
                 </td>
                 <td data-label={t('ingredientName')}>{price.ingredient.name}</td>
-                <td className="fw-semibold" data-label={t('price')}>{price.price} {selectedCurrency || ''}</td>
+                <td data-label={t('price')}>
+                  <PurchaseRate {...price} profile={profiles.get(price.ingredient_id)} />
+                  <small className="text-secondary">{price.price} {selectedCurrency || ''}</small>
+                </td>
                 <td data-label={t('quantity')}>{price.quantity}</td>
                 <td data-label={t('unit')}>{t(price.unit)}</td>
                 <td className="text-secondary small" data-label={t('date')}>
