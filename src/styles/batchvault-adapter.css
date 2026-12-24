@@ -3314,3 +3314,13 @@ h6,
   .cooking-extra-controls { grid-template-columns: minmax(0, 1fr); }
   .cooking-order-table .table td { white-space: normal; overflow-wrap: anywhere; }
 }
+
+.mcp-tokens {
+  grid-column: 1 / -1;
+}
+
+.mcp-tokens-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-4);
+}

@@ -6,6 +6,7 @@ import { useAuth, withAuth } from '../utils/authContext';
 import { FaUser, FaLock, FaEye, FaEyeSlash, FaShieldAlt, FaCalendarAlt, FaIdCard, FaEnvelope } from 'react-icons/fa';
 import StatusBadge from '../components/StatusBadge';
 import SelectDropdown from '../components/SelectDropdown';
+import McpTokens from '../components/McpTokens';
 import { useWorkspace } from '../utils/workspaceContext';
 import { useRouter } from 'next/router';
 
@@ -398,6 +399,8 @@ const Profile = () => {
             </Form>
           </div>
         </div>
+
+        <McpTokens />
       </div>
     </div>
   );

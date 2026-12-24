@@ -37,6 +37,10 @@ For independently owned fixture records, set `COSTING_QA_EDITOR_USER_PREFIX` and
 
 The suite covers short-window navigation, dirty-close confirmation, visible validation and focus, dialog and component names, workspace currency, collapsed mobile filters, incomplete status, and independently expanding cards. The shared fixture is in `tests/helpers/product-ui.cjs`; existing product-type browser cases use the same fixture. These UI checks do not establish backend persistence or replace the real-backend integration cases.
 
+## MCP token UI regressions
+
+`npm run test:ui` also runs `tests/mcp-tokens.browser.cjs` with intercepted responses. It covers the hidden section, creating, copying and revoking a token, and narrow screens in all three languages.
+
 ## Orders and recipes UI regressions
 
 `npm run test:ui` also runs `tests/orders-recipes-ui.browser.cjs` against the local frontend with every API request intercepted by `tests/helpers/workflow-ui.cjs`. It covers recovery from synthetic 503 responses, blocked creation while reference data is unavailable, empty versus filtered-empty states, filter disclosure behavior, mobile order cards and responsive overflow, localized order dialogs, order draft close/save behavior, and recipe draft handling. Set `COSTING_QA_WEB_URL` to a localhost origin and use the same optional `PLAYWRIGHT_MODULE` and `COSTING_QA_CHROME` values as the UI review suite. No live backend is used.
