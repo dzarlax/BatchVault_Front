@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import useTranslation from 'next-translate/useTranslation';
 import { Alert, Button, Form } from 'react-bootstrap';
 import { FaKey } from 'react-icons/fa';
@@ -10,6 +10,7 @@ interface McpToken {
   id: number;
   name: string;
   workspace_name: string;
+  has_access: boolean;
   created_at: string;
   expires_at: string | null;
   last_used_at: string | null;
@@ -21,28 +22,34 @@ const lifetimes = [90, 365, 0];
 const McpTokens = () => {
   const { t, lang } = useTranslation('common');
   const { workspaces, selectedWorkspaceId } = useWorkspace();
-  const [enabled, setEnabled] = useState(false);
+  const [state, setState] = useState<'hidden' | 'ready' | 'failed'>('hidden');
   const [tokens, setTokens] = useState<McpToken[]>([]);
   const [name, setName] = useState('');
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [days, setDays] = useState(lifetimes[0]);
-  const [secret, setSecret] = useState<string | null>(null);
+  const [secret, setSecret] = useState<{ id: number; value: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const secretRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    // An older server has no such endpoint; the section then stays hidden.
-    fetcher(path, { signal: controller.signal, ignoreForbiddenAuthError: true }).then((data) => {
-      setEnabled(Boolean(data?.enabled));
+  const load = useCallback((signal?: AbortSignal) => {
+    fetcher(path, { signal, ignoreForbiddenAuthError: true }).then((data) => {
       setTokens(Array.isArray(data?.tokens) ? data.tokens : []);
-    }).catch(() => {});
-    return () => controller.abort();
+      setState(data?.enabled ? 'ready' : 'hidden');
+    }).catch((err: any) => {
+      // An older server has no such endpoint.
+      if (!signal?.aborted) setState(err?.status === 404 ? 'hidden' : 'failed');
+    });
   }, []);
 
-  if (!enabled) return null;
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  if (state === 'hidden') return null;
 
   const locale = lang === 'rs' ? 'sr-Latn-RS' : lang;
   const date = (value: string) => new Date(value).toLocaleDateString(locale);
@@ -56,7 +63,7 @@ const McpTokens = () => {
     try {
       await action();
     } catch (err: any) {
-      setError(err?.code === 'too_many_tokens' ? t('mcpTokenLimit') : (err?.message || t('requestFailed')));
+      setError(t(err?.code === 'too_many_tokens' ? 'mcpTokenLimit' : err?.status === 403 ? 'mcpTokenDenied' : 'mcpTokenFailed'));
     } finally {
       setBusy(false);
     }
@@ -72,7 +79,7 @@ const McpTokens = () => {
         ignoreForbiddenAuthError: true,
       });
       setTokens((current) => [row, ...current]);
-      setSecret(token);
+      setSecret({ id: row.id, value: token });
       setCopied(false);
       setName('');
     });
@@ -81,14 +88,20 @@ const McpTokens = () => {
   const revoke = (token: McpToken) => {
     if (!window.confirm(t('mcpTokenRevokeConfirm', { name: token.name }))) return;
     void run(async () => {
-      await fetcher(`${path}/${token.id}`, { method: 'DELETE', ignoreForbiddenAuthError: true });
+      try {
+        await fetcher(`${path}/${token.id}`, { method: 'DELETE', ignoreForbiddenAuthError: true });
+      } catch (err: any) {
+        // Already revoked elsewhere.
+        if (err?.status !== 404) throw err;
+      }
+      setSecret((current) => (current?.id === token.id ? null : current));
       setTokens((current) => current.filter(({ id }) => id !== token.id));
     });
   };
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(secret || '');
+      await navigator.clipboard.writeText(secret?.value || '');
       setCopied(true);
     } catch {
       secretRef.current?.select();
@@ -100,13 +113,19 @@ const McpTokens = () => {
       <div className="profile-card-header">
         <h5 className="profile-card-title" id="mcp-tokens-title"><FaKey className="me-2" />{t('mcpTokens')}</h5>
       </div>
+      {state === 'failed' ? (
+        <div className="profile-card-body">
+          <Alert variant="danger">{t('mcpTokensLoadFailed')}</Alert>
+          <Button variant="outline-secondary" onClick={() => load()}>{t('tryAgain')}</Button>
+        </div>
+      ) : (
       <div className="profile-card-body">
         <p>{t('mcpTokensDescription')}</p>
 
         {secret && (
           <Alert variant="success">
             <Form.Label htmlFor="mcp-token-secret">{t('mcpTokenCopyNow')}</Form.Label>
-            <Form.Control id="mcp-token-secret" ref={secretRef} readOnly value={secret} className="font-monospace" onFocus={(e) => e.target.select()} />
+            <Form.Control id="mcp-token-secret" ref={secretRef} readOnly value={secret.value} className="font-monospace" onFocus={(e) => e.target.select()} />
             <div className="d-flex flex-wrap gap-2 mt-3">
               <Button size="sm" onClick={copy}>{copied ? t('mcpTokenCopied') : t('mcpTokenCopy')}</Button>
               <Button size="sm" variant="outline-secondary" onClick={() => setSecret(null)}>{t('close')}</Button>
@@ -123,7 +142,7 @@ const McpTokens = () => {
                   <div className="fw-semibold">{token.name}</div>
                   <small className="text-tertiary">
                     {[
-                      token.workspace_name,
+                      token.has_access ? token.workspace_name : t('mcpTokenNoAccess'),
                       token.expires_at ? t(new Date(token.expires_at) <= new Date() ? 'mcpTokenExpired' : 'mcpTokenExpires', { date: date(token.expires_at) }) : t('mcpTokenNoExpiry'),
                       token.last_used_at ? t('mcpTokenLastUsed', { date: date(token.last_used_at) }) : t('mcpTokenNeverUsed'),
                     ].join(' · ')}
@@ -162,6 +181,7 @@ const McpTokens = () => {
           <Button type="submit" className="mt-3" disabled={busy || !name.trim() || !chosenWorkspace}>{t('mcpTokenCreate')}</Button>
         </Form>
       </div>
+      )}
     </section>
   );
 };

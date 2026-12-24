@@ -915,5 +915,9 @@
   "mcpTokenNeverUsed": "Nije korišćen",
   "mcpTokenRevoke": "Opozovi",
   "mcpTokenRevokeConfirm": "Opozvati token „{{name}}“? Asistent koji ga koristi izgubiće pristup.",
-  "mcpTokenLimit": "Dostigli ste najveći broj tokena. Opozovite onaj koji ne koristite."
+  "mcpTokenLimit": "Dostigli ste najveći broj tokena. Opozovite onaj koji ne koristite.",
+  "mcpTokensLoadFailed": "Tokeni nisu učitani.",
+  "mcpTokenFailed": "Zahtev nije uspeo. Pokušajte ponovo.",
+  "mcpTokenDenied": "Nemate pristup ovom radnom prostoru ili je MCP isključen.",
+  "mcpTokenNoAccess": "Nema pristupa radnom prostoru"
 }

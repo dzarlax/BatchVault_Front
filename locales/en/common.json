@@ -915,5 +915,9 @@
   "mcpTokenNeverUsed": "Never used",
   "mcpTokenRevoke": "Revoke",
   "mcpTokenRevokeConfirm": "Revoke the token \"{{name}}\"? The assistant using it will lose access.",
-  "mcpTokenLimit": "You have the maximum number of tokens. Revoke one you do not use."
+  "mcpTokenLimit": "You have the maximum number of tokens. Revoke one you do not use.",
+  "mcpTokensLoadFailed": "Could not load tokens.",
+  "mcpTokenFailed": "The request failed. Try again.",
+  "mcpTokenDenied": "You do not have access to this workspace, or MCP is turned off.",
+  "mcpTokenNoAccess": "No access to the workspace"
 }
